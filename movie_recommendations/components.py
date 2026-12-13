@@ -2,6 +2,10 @@
 import streamlit as st
 
 GRID_CSS = """
+.card[hidden],.person[hidden] {display:none;}
+.grid.six {grid-template-columns:repeat(3,minmax(0,1fr));}
+@media (min-width:1300px) {.grid.six {grid-template-columns:repeat(6,minmax(0,1fr));}}
+@media (max-width:640px) {.grid.six {grid-template-columns:repeat(2,minmax(0,1fr));}}
 .grid {display:grid; grid-template-columns:repeat(auto-fill,minmax(170px,1fr)); gap:16px;
        font-family:var(--st-font); padding:6px 2px;}
 .card {position:relative; display:flex; flex-direction:column; background:#1E1C1A; border:1px solid #33302c;
@@ -19,7 +23,11 @@ img {width:100%; aspect-ratio:2/3; object-fit:cover; border-radius:8px; display:
         border:1px solid #FAF8F544; background:#121110d9; color:#FAF8F5; font-size:22px; line-height:1;}
 .heart:hover {border-color:#E11D48; transform:scale(1.08);}
 .heart[aria-pressed=true] {background:#E11D48; border-color:#E11D48;}
-.remind {margin-top:auto; min-height:40px; border-radius:20px; background:none; color:#D4AF37; border:1px solid #D4AF37;}
+.trailer {margin-top:auto; min-height:40px; border-radius:20px; background:#2a2723; color:#FAF8F5;
+          border:1px solid #4a453c;}
+.trailer:hover {border-color:#D4AF37; color:#D4AF37;}
+.meta,.reason {margin-bottom:8px;}
+.remind {margin-top:6px; min-height:40px; border-radius:20px; background:none; color:#D4AF37; border:1px solid #D4AF37;}
 .story {margin-bottom:10px;}
 .remind[aria-pressed=true] {background:#D4AF37; color:#121110; font-weight:700;}
 .people {grid-template-columns:repeat(auto-fill,minmax(130px,1fr));}
@@ -27,6 +35,16 @@ img {width:100%; aspect-ratio:2/3; object-fit:cover; border-radius:8px; display:
 .person:hover {border-color:#D4AF37;}
 .person[aria-pressed=true] {border-color:#D4AF37; background:#2b2618;}
 .person img {width:100px; height:100px; border-radius:50%; margin:0 auto 10px;}
+@media (min-width:1600px) {
+  .grid {grid-template-columns:repeat(auto-fill,minmax(215px,1fr)); gap:22px;}
+  .name {font-size:18px;}
+  .people {grid-template-columns:repeat(auto-fill,minmax(160px,1fr));}
+}
+@media (min-width:641px) and (max-width:1100px) {
+  .grid {grid-template-columns:repeat(auto-fill,minmax(145px,1fr)); gap:12px;}
+  .people {grid-template-columns:repeat(auto-fill,minmax(120px,1fr));}
+}
+@media (hover:none) {.card:hover {transform:none;}}
 @media (max-width:640px) {
   .grid {grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px;}
   .card {padding:7px;}
@@ -38,8 +56,9 @@ GRID_JS = """
 export default function({data, parentElement, setTriggerValue}) {
   let root = parentElement.querySelector('.grid');
   if (!root) { root = document.createElement('div'); parentElement.appendChild(root); }
-  root.className = 'grid ' + (data.people ? 'people' : '');
+  root.className = 'grid ' + (data.people ? 'people' : '') + (data.fill === 'six' ? ' six' : '');
   root.replaceChildren();
+  root.dataset.fill = data.fill;
   const add = (parent, tag, cls, text) => {
     const el = document.createElement(tag);
     if (cls) el.className = cls;
@@ -68,9 +87,11 @@ export default function({data, parentElement, setTriggerValue}) {
     image(open, item.image, 'Poster of ' + item.title);
     add(open, 'span', 'name', item.title);
     const meta = add(card, 'div', 'meta', item.meta + ' ');
-    if (item.rating) add(meta, 'b', '', '★ ' + item.rating);
+    if (item.rating) add(meta, 'b', '', '★ ' + item.rating + ' ' + item.source);
     if (item.reason) add(card, 'div', 'reason', item.reason);
     if (item.story) add(card, 'div', 'story', item.story);
+    const play = button(card, 'trailer', 'Watch trailer of ' + item.title, 'trailer', item.id);
+    play.textContent = '▶ Trailer';
     const heart = button(card, 'heart', (item.liked ? 'Unlike ' : 'Like ') + item.title, 'like', item.id);
     heart.textContent = item.liked ? '♥' : '♡';
     heart.setAttribute('aria-pressed', item.liked);
@@ -80,6 +101,23 @@ export default function({data, parentElement, setTriggerValue}) {
       bell.setAttribute('aria-pressed', item.reminded);
     }
   }
+  // Show only complete rows, whatever the screen width.
+  const fit = () => {
+    if (!root.offsetWidth) return;
+    const cards = [...root.children];
+    const columns = getComputedStyle(root).gridTemplateColumns.split(' ').length;
+    let count = cards.length;
+    const full = Math.floor(count / columns) * columns || count;
+    if (root.dataset.fill === 'preview') count = Math.min(full, Math.ceil(10 / columns) * columns);
+    if (root.dataset.fill === 'rows') count = full;
+    cards.forEach((card, i) => { card.hidden = i >= count; });
+  };
+  root.fit = fit;
+  if (!root.watching) {
+    root.watching = new ResizeObserver(() => root.fit());
+    root.watching.observe(root);
+  }
+  fit();
 }
 """
 
@@ -99,13 +137,13 @@ _grid = st.components.v2.component("cinematch_grid", css=GRID_CSS, js=GRID_JS)
 _store = st.components.v2.component("cinematch_store", js=STORE_JS)
 
 
-def grid(key, items, on_action, people=False, remind=False):
+def grid(key, items, on_action, people=False, remind=False, fill="all"):
     def changed():
         action = st.session_state[key].action
         if action:
             on_action(action["type"], action["id"])
 
-    _grid(key=key, data={"items": items, "people": people, "remind": remind}, on_action_change=changed)
+    _grid(key=key, data={"items": items, "people": people, "remind": remind, "fill": fill}, on_action_change=changed)
 
 
 def store(write, on_load):

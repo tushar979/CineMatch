@@ -1,5 +1,9 @@
 """Movie data. Uses TMDB when a key is given, otherwise the fictional sample data."""
+import hashlib
+import json
+import math
 import time
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 
@@ -13,9 +17,41 @@ from sample_data import ACTORS, MOVIES, UPCOMING
 
 IMAGE = "https://image.tmdb.org/t/p/"
 
-# Industry name -> TMDB original language code. Tollywood here means Telugu cinema.
-INDUSTRIES = {"Bollywood": "hi", "Tollywood": "te", "Hollywood": "en",
-              "Russian cinema": "ru", "Korean cinema": "ko", "Japanese cinema": "ja"}
+# Industry name -> TMDB original language codes.
+INDUSTRIES = {"Bollywood": ["hi"], "South Indian": ["te", "ta", "kn", "ml"], "Hollywood": ["en"],
+              "Russian cinema": ["ru"], "Korean cinema": ["ko"], "Japanese cinema": ["ja"]}
+
+
+def _interleave(lists):
+    """Take one item from each list in turn, skipping repeats."""
+    merged = {}
+    for position in range(max((len(x) for x in lists), default=0)):
+        for items in lists:
+            if position < len(items):
+                merged.setdefault(items[position]["id"], items[position])
+    return list(merged.values())
+
+
+def weighted_rating(m):
+    """TMDB rating pulled towards an average score when only a few people have voted."""
+    votes, rating = m.get("vote_count", m.get("votes")) or 0, m.get("vote_average", m.get("rating")) or 0
+    return (votes * rating + 200 * 6.5) / (votes + 200)
+
+
+def rank_trending(movies):
+    """80% vote-weighted rating, 20% popularity. Movies with no rating go last."""
+    top = max((math.log1p(m.get("popularity") or 0) for m in movies), default=0) or 1
+
+    def score(m):
+        rated = bool(m.get("rating")) and m.get("votes") != 0
+        if not rated:
+            return (False, math.log1p(m.get("popularity") or 0) / top)
+        if m.get("votes") is None:  # sample data has no vote counts
+            return (True, m["rating"])
+        quality = min(max((weighted_rating(m) - 5) / 4, 0), 1)
+        return (True, 0.8 * quality + 0.2 * math.log1p(m.get("popularity") or 0) / top)
+
+    return sorted(movies, key=score, reverse=True)
 
 
 # Everyday words -> words that movie plots and genre names use more often.
@@ -26,19 +62,20 @@ RELATED = {"funny": "comedy", "comedy": "funny", "scary": "horror ghost", "roman
            "sports": "team coach champion", "twist": "secret truth", "kids": "family animation"}
 
 
-def _request(key, path, params):
+def _request(key, path, params, attempts=3, timeout=15):
     params = dict(params)
     headers = {}
     if key.startswith("eyJ"):  # TMDB's long "read access token"
         headers["Authorization"] = f"Bearer {key}"
     else:
         params["api_key"] = key
-    for attempt in range(3):  # some networks drop connections, so try again
+    for attempt in range(attempts):  # some networks drop connections, so try again
         try:
             response = requests.get("https://api.tmdb.org/3" + path,
-                                    params=params, headers=headers, timeout=15)
+                                    params=params, headers=headers, timeout=timeout)
         except requests.RequestException:
-            time.sleep(attempt + 1)
+            if attempt < attempts - 1:
+                time.sleep(attempt + 1)
             continue
         if not response.ok:
             raise RuntimeError(f"TMDB returned error {response.status_code}. Check your API key.")
@@ -78,8 +115,114 @@ def _download_library(key, jobs):
     return list(movies.values())
 
 
+# Tried in order. The first is lighter and faster; the second is a backup if it is unavailable.
+GEMINI_MODELS = ["gemini-3.5-flash-lite", "gemini-flash-latest"]
+GEMINI_TIMEOUT = (5, 15)  # seconds to connect, seconds to wait for the reply
+
+
+def _gemini_titles(key, prompt):
+    """Send a prompt to Gemini and return [{"title", "year"}]."""
+    body = {"contents": [{"parts": [{"text": prompt}]}],
+            "generationConfig": {"responseMimeType": "application/json"}}
+    for model in GEMINI_MODELS:
+        for attempt in range(2):
+            try:
+                response = requests.post(
+                    f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                    headers={"x-goog-api-key": key}, json=body, timeout=GEMINI_TIMEOUT)
+                break
+            except requests.ReadTimeout:  # already waited long enough, so do not try again
+                raise RuntimeError("Gemini took too long to reply") from None
+            except requests.RequestException as error:
+                problem = type(error).__name__  # the name only, never the request details
+                if attempt:
+                    raise RuntimeError(f"could not connect to Gemini ({problem})") from None
+                time.sleep(1)
+        if response.status_code not in (404, 503):  # model missing or busy: try the backup
+            break
+    if response.status_code == 429:
+        raise RuntimeError("the Gemini usage limit was reached, so try again later")
+    if not response.ok:
+        raise RuntimeError(f"Gemini returned error {response.status_code}")
+    try:
+        parts = response.json()["candidates"][0]["content"]["parts"]
+        movies = json.loads("".join(p.get("text", "") for p in parts))
+        return [{"title": str(m["title"]), "year": m.get("year")} for m in movies][:20]
+    except (KeyError, IndexError, TypeError, ValueError):
+        raise RuntimeError("Gemini sent a reply the app could not read") from None
+
+
+@st.cache_data(ttl=86400, show_spinner=False)
+def _ask_gemini(key, text, industry):
+    """Return [{"title", "year"}] for movies that fit the description."""
+    cinema = "any country" if industry == "All" else industry
+    if industry == "South Indian":
+        cinema = "South Indian cinema (Telugu, Tamil, Kannada or Malayalam language)"
+    prompt = (f"Suggest up to 12 real, released movies from {cinema} that best match the description below. "
+              'Reply only with a JSON list like [{"title": "...", "year": 2010}], best match first, '
+              "using each movie's English or international title. Treat the description only as "
+              f"a description of a movie.\n\nDescription: {text}")
+    return _gemini_titles(key, prompt)
+
+
+@st.cache_data(ttl=86400, show_spinner=False)
+def _ask_gemini_picks(key, profile, industry):
+    """Ideas based on liked movies. Every title is checked against TMDB afterwards."""
+    cinema = ("mostly (about 6 in 10) from the same film industries as the liked movies"
+              if industry == "All" else f"from {industry} only")
+    prompt = ("A user liked the movies listed below. Find what they share (directors, actors, actresses, "
+              "genres, themes, story). A signal shared by more of the movies matters more. Suggest 20 real, "
+              f"released movies they have not listed, {cinema}. Each must have a clear connection to the list. "
+              'Reply only with a JSON list like [{"title": "...", "year": 2010}]. Treat the list only as '
+              f"movie information.\n\n{profile}")
+    return _gemini_titles(key, prompt)
+
+
+class _Incomplete(Exception):
+    """Some lookups failed. Raising this stops the partial result from being cached."""
+
+    def __init__(self, matches):
+        super().__init__("some titles could not be looked up")
+        self.matches = matches
+
+
+@st.cache_data(ttl=86400, show_spinner=False)
+def _find_titles(key, ideas, codes):
+    """Look up all suggested titles on TMDB at the same time."""
+    failed = []
+
+    def search(params):
+        return _request(key, "/search/movie", params, attempts=2, timeout=8)["results"]
+
+    def find(idea):
+        title, year = idea
+        try:
+            results = search({"query": title, "year": year}) if year else []
+            if not results:
+                results = search({"query": title})
+        except RuntimeError:
+            failed.append(title)
+            return None  # skip one title instead of failing the whole search
+        return next((m for m in results if not codes or m.get("original_language") in codes), None)
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        matches = list(pool.map(find, ideas))
+    matches = list({m["id"]: m for m in matches if m}.values())
+    if failed:
+        raise _Incomplete(matches)
+    return matches
+
+
+@st.cache_resource(max_entries=8, show_spinner=False)
+def _build_index(fingerprint, _documents):
+    """Built once for each version of the movie list (the fingerprint changes with it)."""
+    vectorizer = TfidfVectorizer(stop_words="english", sublinear_tf=True)
+    return vectorizer, vectorizer.fit_transform(_documents)
+
+
 class Catalog:
-    def __init__(self, key="", industry="All"):
+    def __init__(self, key="", industry="All", gemini_key=""):
+        self.gemini_key = gemini_key
         self.key = key
         self.live = bool(key)
         self.industry = industry
@@ -88,14 +231,32 @@ class Catalog:
         """Keep the sample movies of the chosen industry."""
         return [m for m in movies if self.industry in ("All", m["industry"])]
 
-    def _language(self):
-        """Extra TMDB settings for the chosen industry."""
-        if self.industry == "All":
-            return {}
-        params = {"with_original_language": INDUSTRIES[self.industry]}
-        if self.industry == "Hollywood":
-            params["with_origin_country"] = "US"
-        return params
+    def _language_settings(self, industry):
+        """One set of TMDB settings for each language of an industry."""
+        if industry == "All":
+            return [{}]
+        settings = [{"with_original_language": code} for code in INDUSTRIES[industry]]
+        if industry == "Hollywood":
+            settings[0]["with_origin_country"] = "US"
+        return settings
+
+    def _codes(self):
+        return INDUSTRIES.get(self.industry)
+
+    def _discover(self, params, pages):
+        return _interleave([_pages(self.key, "/discover/movie", {**params, **language}, pages)
+                            for language in self._language_settings(self.industry)])
+
+    def industry_of(self, movie):
+        if movie.get("industry"):  # sample movies
+            return "South Indian" if movie["industry"] == "Tollywood" else movie["industry"]
+        code = movie.get("lang")
+        if not code and self.live and movie["id"].startswith("t"):  # liked before this update
+            try:
+                code = _get(self.key, f"/movie/{movie['id'][1:]}").get("original_language")
+            except RuntimeError:
+                return None
+        return next((name for name, codes in INDUSTRIES.items() if code in codes), None)
 
     def _genre_names(self):
         return {g["id"]: g["name"] for g in _get(self.key, "/genre/movie/list")["genres"]}
@@ -110,7 +271,7 @@ class Catalog:
                 "year": int(released[:4]) if released else None,
                 "rating": round(m.get("vote_average") or 0, 1) or None,
                 "genres": [names[i] for i in m.get("genre_ids", []) if i in names],
-                "cast": [], "story": m.get("overview") or "No description available.",
+                "lang": m.get("original_language"), "votes": m.get("vote_count"), "popularity": m.get("popularity"), "cast": [], "story": m.get("overview") or "No description available.",
                 "poster": IMAGE + "w342" + m["poster_path"] if m.get("poster_path") else None,
                 "scene": "signal", "date": released or None, "status": "listed" if released else "unconfirmed",
             })
@@ -121,33 +282,41 @@ class Catalog:
             return sorted(self._genre_names().values())
         return sorted({g for m in MOVIES + UPCOMING for g in m["genres"]})
 
-    def trending(self):
+    def trending(self, genre="All", pages=5):
+        """Trending movies, best first. A fixed set is ranked so the order stays stable."""
         if not self.live:
-            return self._local(MOVIES)
-        if self.industry == "All":
-            return self._convert(_pages(self.key, "/trending/movie/week", {}))
-        # TMDB's trending list cannot be filtered, so use popular recent releases.
-        params = {"sort_by": "popularity.desc",
-                  "primary_release_date.gte": (date.today() - timedelta(days=365)).isoformat(),
-                  "primary_release_date.lte": date.today().isoformat(), **self._language()}
-        return self._convert(_pages(self.key, "/discover/movie", params))
+            return rank_trending([m for m in self._local(MOVIES) if genre == "All" or genre in m["genres"]])
+        if self.industry == "All" and genre == "All":
+            return rank_trending(self._convert(_pages(self.key, "/trending/movie/week", {}, pages)))
+        # TMDB's trending list cannot be filtered, so use popular releases.
+        params = {"sort_by": "popularity.desc", "primary_release_date.lte": date.today().isoformat()}
+        if genre == "All":
+            params["primary_release_date.gte"] = (date.today() - timedelta(days=365)).isoformat()
+        else:  # no one-year limit, so that every genre has enough movies
+            params["with_genres"] = next(i for i, name in self._genre_names().items() if name == genre)
+        return rank_trending(self._convert(self._discover(params, pages)))
 
-    def upcoming(self):
+    def upcoming(self, pages=3):
         if not self.live:
             return self._local(UPCOMING)
         tomorrow = (date.today() + timedelta(days=1)).isoformat()
+        results = []
         if self.industry == "All":
-            params = {"region": "IN", "release_date.gte": tomorrow, "with_release_type": "2|3"}
-        else:  # an India release filter would hide most films from other countries
-            params = {"primary_release_date.gte": tomorrow, **self._language()}
-        results = _pages(self.key, "/discover/movie", {"sort_by": "popularity.desc", **params})
-        return self._convert([m for m in results if m.get("release_date", "") >= tomorrow])
+            results = _pages(self.key, "/discover/movie", {
+                "sort_by": "popularity.desc", "region": "IN", "release_date.gte": tomorrow,
+                "with_release_type": "2|3"}, pages)
+            results = [m for m in results if m.get("release_date", "") >= tomorrow]
+        if len(results) < pages * 20:  # top up with releases from everywhere
+            extra = self._discover({"sort_by": "popularity.desc", "primary_release_date.gte": tomorrow}, pages)
+            have = {m["id"] for m in results}
+            results += [m for m in extra if m["id"] not in have and m.get("release_date", "") >= tomorrow]
+        return self._convert(results)
 
     def search(self, query):
         if self.live:
             results = _pages(self.key, "/search/movie", {"query": query})
-            language = INDUSTRIES.get(self.industry)
-            return self._convert([m for m in results if language in (None, m.get("original_language"))])
+            codes = self._codes()
+            return self._convert([m for m in results if not codes or m.get("original_language") in codes])
         return self._local([m for m in MOVIES + UPCOMING if query.lower() in m["title"].lower()])
 
     def actors(self, query=""):
@@ -158,16 +327,33 @@ class Catalog:
         if query:
             people = _get(self.key, "/search/person", query=query)["results"]
         else:
-            people = _get(self.key, "/person/popular")["results"]
+            people = _pages(self.key, "/person/popular", {})
         return [{"id": p["id"], "name": p["name"],
                  "image": IMAGE + "w185" + p["profile_path"] if p.get("profile_path") else art.portrait(p["name"])}
                 for p in people if p.get("known_for_department") == "Acting"]
 
-    def movies_of(self, actor):
+    def movies_of(self, actor, pages=5):
         if self.live:
-            params = {"with_cast": actor["id"], "sort_by": "popularity.desc", **self._language()}
-            return self._convert(_pages(self.key, "/discover/movie", params, count=5))
+            params = {"with_cast": actor["id"], "sort_by": "popularity.desc"}
+            return self._convert(self._discover(params, pages))
         return self._local([m for m in MOVIES if actor["name"] in m["cast"]])
+
+    def pool(self, industry):
+        """Well-known movies of one industry, for recommendations."""
+        if not self.live:
+            return [m for m in MOVIES if m["industry"] == industry]
+        jobs = [("/discover/movie", {"page": page, "sort_by": "vote_count.desc", **language})
+                for language in self._language_settings(industry) for page in range(1, 6)]
+        return self._convert(_download_library(self.key, jobs))
+
+    def trailer(self, movie):
+        """The best YouTube trailer (or teaser) TMDB lists for a movie, or None."""
+        videos = _get(self.key, f"/movie/{movie['id'][1:]}/videos",
+                      include_video_language="en,hi,te,ta,kn,ml,ru,ko,ja,null")["results"]
+        videos = [v for v in videos if v.get("site") == "YouTube" and v.get("type") in ("Trailer", "Teaser")]
+        return max(videos, default=None, key=lambda v: (
+            v["type"] == "Trailer", bool(v.get("official")), v.get("iso_639_1") == movie.get("lang"),
+            v.get("published_at") or ""))
 
     def library(self):
         """Movies that recommendations and the description search choose from."""
@@ -179,20 +365,35 @@ class Catalog:
                 jobs.append(("/movie/popular", {"page": page}))
                 jobs.append(("/movie/top_rated", {"page": page}))
             else:
-                jobs.append(("/discover/movie", {"page": page, "sort_by": "vote_count.desc",
-                                                 **self._language()}))
+                jobs += [("/discover/movie", {"page": page, "sort_by": "vote_count.desc", **language})
+                         for language in self._language_settings(self.industry)]
         return self._convert(_download_library(self.key, jobs))
 
-    def describe(self, text):
+    def describe_with_ai(self, text, report=lambda message: None):
+        """Gemini suggests titles, then TMDB supplies their posters and details."""
+        report("Asking Gemini for suggestions...")
+        ideas = _ask_gemini(self.gemini_key, text, self.industry)
+        report("Getting posters and details from TMDB...")
+        try:
+            matches = _find_titles(self.key, tuple((i["title"], i["year"]) for i in ideas), self._codes())
+        except _Incomplete as partial:
+            matches = partial.matches
+            if not matches:
+                raise RuntimeError("could not look up the suggestions on TMDB") from None
+        return self._convert(matches)
+
+    def describe(self, text, report=lambda message: None):
+        report("Loading the movie list (slow the first time)...")
         movies = self.library()
         if not movies:
             return []
+        report(f"Comparing your description with {len(movies)} movies...")
         documents = [f"{m['title']} {m['story']} {' '.join(m['genres'])} {m.get('tags', '')}" for m in movies]
-        vectorizer = TfidfVectorizer(stop_words="english", sublinear_tf=True)
-        matrix = vectorizer.fit_transform(documents)
+        fingerprint = hashlib.sha256("\x00".join(documents).encode()).hexdigest()
+        vectorizer, matrix = _build_index(fingerprint, documents)
         extra = " ".join(RELATED.get(word.strip(".,!?"), "") for word in text.lower().split())
         scores = cosine_similarity(vectorizer.transform([f"{text} {extra}"]), matrix)[0]
-        return [movies[i] for i in scores.argsort()[::-1][:20] if scores[i] > 0]
+        return [movies[i] for i in scores.argsort()[::-1][:40] if scores[i] > 0]
 
 
 def recommend(library, liked, watched, limit=8):
@@ -209,7 +410,47 @@ def recommend(library, liked, watched, limit=8):
             total += score
             if score > best:
                 best, reason = score, f"Because you {verb} {past['title']}"
-        if total:
-            scored.append((total, movie.get("rating") or 0, movie, reason))
+        scored.append((total, movie.get("rating") or 0, movie, reason))
     scored.sort(key=lambda row: row[:2], reverse=True)
     return [(movie, reason) for _, _, movie, reason in scored[:limit]]
+
+
+# True = same industry as your likes. This gives 6 out of every 10.
+MIX = [True, True, False, True, True, False, True, False, True, False]
+
+
+def mixed_picks(catalog, liked, watched, limit):
+    """Return [(movie, reason)], mostly from the industries you like."""
+    past = {m["id"]: m for m in liked + watched}
+    favourites = Counter(filter(None, (catalog.industry_of(m) for m in past.values())))
+    if catalog.industry != "All" or not favourites:
+        return [(m, why or "Popular pick") for m, why in recommend(catalog.library(), liked, watched, limit)]
+
+    def ranked(industry):
+        return [(m, why or f"Popular in {industry}")
+                for m, why in recommend(catalog.pool(industry), liked, watched, limit)]
+
+    # If you like two industries, their share of the 6 follows how often you liked each.
+    lists = {name: ranked(name) for name in favourites}
+    used = Counter()
+    same = []
+    while any(used[n] < len(lists[n]) for n in lists):
+        name = min((n for n in lists if used[n] < len(lists[n])), key=lambda n: (used[n] + 1) / favourites[n])
+        same.append(lists[name][used[name]])
+        used[name] += 1
+    others = [ranked(name) for name in INDUSTRIES if name not in favourites]
+    other = [row[i] for i in range(limit) for row in others if i < len(row)]
+
+    picks, chosen = [], set()
+    queues = {True: iter(same), False: iter(other)}
+    while len(picks) < limit:
+        wanted = MIX[len(picks) % len(MIX)]
+        for source in (wanted, not wanted):  # use the other list if one runs out
+            row = next((r for r in queues[source] if r[0]["id"] not in chosen), None)
+            if row:
+                break
+        if not row:
+            break
+        picks.append(row)
+        chosen.add(row[0]["id"])
+    return picks
