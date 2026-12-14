@@ -8,32 +8,32 @@ GRID_CSS = """
 @media (max-width:640px) {.grid.six {grid-template-columns:repeat(2,minmax(0,1fr));}}
 .grid {display:grid; grid-template-columns:repeat(auto-fill,minmax(170px,1fr)); gap:16px;
        font-family:var(--st-font); padding:6px 2px;}
-.card {position:relative; display:flex; flex-direction:column; background:#1E1C1A; border:1px solid #33302c;
-       border-radius:12px; padding:10px; color:#FAF8F5; transition:transform .2s,border-color .2s;}
-.card:hover,.card:focus-within {transform:translateY(-4px); border-color:#D4AF37;}
+.card {position:relative; display:flex; flex-direction:column; background:var(--lp-card); border:1px solid var(--lp-border);
+       border-radius:12px; padding:10px; color:var(--lp-text); transition:transform .2s,border-color .2s;}
+.card:hover,.card:focus-within {transform:translateY(-4px); border-color:var(--lp-accent);}
 button {font:inherit; cursor:pointer;}
-button:focus-visible {outline:3px solid #FAF8F5; outline-offset:2px;}
+button:focus-visible {outline:3px solid var(--lp-text); outline-offset:2px;}
 .open {background:none; border:0; padding:0; color:inherit; text-align:left;}
 img {width:100%; aspect-ratio:2/3; object-fit:cover; border-radius:8px; display:block;}
 .name {display:block; font-weight:700; margin-top:8px; line-height:1.3;}
-.meta,.story {color:#A8A29E; font-size:13px; margin-top:3px; line-height:1.4;}
-.meta b {color:#D4AF37;}
-.reason {color:#D4AF37; font-size:12.5px; margin-top:6px;}
+.meta,.story {color:var(--lp-muted); font-size:13px; margin-top:3px; line-height:1.4;}
+.meta b {color:var(--lp-link);}
+.reason {color:var(--lp-link); font-size:12.5px; margin-top:6px;}
 .heart {position:absolute; top:16px; right:16px; width:42px; height:42px; border-radius:50%;
-        border:1px solid #FAF8F544; background:#121110d9; color:#FAF8F5; font-size:22px; line-height:1;}
+        border:1px solid var(--lp-border); background:var(--lp-card); color:var(--lp-text); font-size:22px; line-height:1;}
 .heart:hover {border-color:#E11D48; transform:scale(1.08);}
 .heart[aria-pressed=true] {background:#E11D48; border-color:#E11D48;}
-.trailer {margin-top:auto; min-height:40px; border-radius:20px; background:#2a2723; color:#FAF8F5;
-          border:1px solid #4a453c;}
-.trailer:hover {border-color:#D4AF37; color:#D4AF37;}
+.trailer {margin-top:auto; min-height:40px; border-radius:20px; background:var(--lp-soft); color:var(--lp-text);
+          border:1px solid var(--lp-border);}
+.trailer:hover {border-color:var(--lp-accent); color:var(--lp-link);}
 .meta,.reason {margin-bottom:8px;}
-.remind {margin-top:6px; min-height:40px; border-radius:20px; background:none; color:#D4AF37; border:1px solid #D4AF37;}
+.remind {margin-top:6px; min-height:40px; border-radius:20px; background:none; color:var(--lp-link); border:1px solid var(--lp-accent);}
 .story {margin-bottom:10px;}
-.remind[aria-pressed=true] {background:#D4AF37; color:#121110; font-weight:700;}
+.remind[aria-pressed=true] {background:var(--lp-accent); color:var(--lp-on-accent); font-weight:700;}
 .people {grid-template-columns:repeat(auto-fill,minmax(130px,1fr));}
-.person {background:#1E1C1A; border:2px solid #33302c; border-radius:14px; padding:14px 8px; color:#FAF8F5;}
-.person:hover {border-color:#D4AF37;}
-.person[aria-pressed=true] {border-color:#D4AF37; background:#2b2618;}
+.person {background:var(--lp-card); border:2px solid var(--lp-border); border-radius:14px; padding:14px 8px; color:var(--lp-text);}
+.person:hover {border-color:var(--lp-accent);}
+.person[aria-pressed=true] {border-color:var(--lp-accent); background:var(--lp-selected);}
 .person img {width:100px; height:100px; border-radius:50%; margin:0 auto 10px;}
 @media (min-width:1600px) {
   .grid {grid-template-columns:repeat(auto-fill,minmax(215px,1fr)); gap:22px;}
@@ -123,7 +123,7 @@ export default function({data, parentElement, setTriggerValue}) {
 
 STORE_JS = """
 export default function({data, setStateValue}) {
-  const name = 'cinematch-v1';
+  const name = data.owner ? 'cinematch-v1:' + data.owner : 'cinematch-v1';
   try {
     if (data.write) localStorage.setItem(name, JSON.stringify(data.write));
     else setStateValue('saved', JSON.parse(localStorage.getItem(name) || '{}'));
@@ -146,8 +146,8 @@ def grid(key, items, on_action, people=False, remind=False, fill="all"):
     _grid(key=key, data={"items": items, "people": people, "remind": remind, "fill": fill}, on_action_change=changed)
 
 
-def store(write, on_load):
+def store(write, on_load, owner=""):
     def loaded():
         on_load(st.session_state["store"].saved)
 
-    _store(key="store", data={"write": write}, on_saved_change=loaded)
+    _store(key="store", data={"write": write, "owner": owner}, on_saved_change=loaded)

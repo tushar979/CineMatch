@@ -9,11 +9,15 @@ import streamlit as st
 import art
 from catalog import INDUSTRIES, Catalog, mixed_picks
 from components import grid, store
+from auth import account_box, require_login
+from brand import BRAND, favicon, logo, theme_css
+from db import NAMES, Database
 from discovery import personal_picks, search_people, series_of
 
-st.set_page_config(page_title="CineMatch", page_icon="🎬", layout="wide", initial_sidebar_state="auto")
+st.set_page_config(page_title=BRAND, page_icon=favicon(), layout="wide", initial_sidebar_state="auto")
 css = (Path(__file__).parent / "styles.css").read_text(encoding="utf-8")
-st.markdown(f"<style>{css}</style>", unsafe_allow_html=True)
+mode = "light" if st.query_params.get("theme") == "light" else "dark"
+st.markdown(f"<style>{theme_css(mode)}\n{css}</style>", unsafe_allow_html=True)
 
 PAGES = [("Home", "🏠"), ("Trending", "🔥"), ("For You", "✨"), ("By Actor", "⭐"),
          ("By Description", "🔍"), ("Upcoming", "🗓️"), ("Liked Movies", "♥")]
@@ -23,7 +27,51 @@ for name, default in [("page", "Home"), ("loaded", False), ("liked", {}), ("watc
     state.setdefault(name, default)
 
 
-# ---------- saved data (kept in this browser only) ----------
+# ---------- login: nothing below runs for visitors who are not logged in ----------
+def switch_mode():
+    st.query_params["theme"] = "dark" if mode == "light" else "light"
+
+
+owner = require_login(mode, switch_mode)
+
+
+# ---------- saved data ----------
+# Signed-in users are saved in the database (when its settings exist). Guests are saved in the browser.
+database = None
+if owner:
+    try:
+        database = Database(st.secrets["SUPABASE_URL"], st.secrets["SUPABASE_KEY"])
+    except Exception:
+        pass
+db_problem = False
+if database and "synced" not in state:
+    try:
+        state.role = database.sign_in(owner, st.user.get("email"), st.user.get("name"))
+        remote = database.load(owner)
+        for name in NAMES:
+            state[name] = {**remote[name], **state[name]}
+        state.synced = remote
+        state.loaded = True
+    except RuntimeError:
+        db_problem = True
+
+
+def save_to_database():
+    now = {name: dict(state[name]) for name in NAMES}
+    if "synced" not in state or now == state.synced:
+        return
+    try:
+        merged = database.save(owner, state.synced, now)
+    except RuntimeError:
+        st.warning("Your latest change could not be saved yet. It will be tried again on your next click.")
+        return
+    state.synced = merged
+    if merged != now:  # something was added or removed on another device
+        for name in NAMES:
+            state[name] = dict(merged[name])
+        st.rerun()
+
+
 def load_saved(saved):
     if saved is None or state.loaded:
         return
@@ -261,15 +309,28 @@ def snapshot():
 
 # ---------- sidebar ----------
 with st.sidebar:
-    html('<div class="logo">🎬 Cine<span>Match</span></div>')
+    html(f'<div class="logo">{logo(mode, 46)}<span>{BRAND}</span></div>')
     for label, icon in PAGES:
         count = f"  ({len(state.liked)})" if label == "Liked Movies" and state.liked else ""
         st.button(f"{icon}  {label}{count}", key=f"nav_{label}", on_click=go, args=(label,),
                   type="primary" if state.page == label else "tertiary", width="stretch")
+    account_box()
     sidebar_notes = st.container()
+
+# Top bar: the logo (phones only, computers show it in the sidebar) and the light/dark switch.
+with st.container(key="top_bar", horizontal=True, horizontal_alignment="right", vertical_alignment="center"):
+    with st.container(key="phone_logo"):
+        html(f'<div class="logo">{logo(mode, 36)}<span>{BRAND}</span></div>')
+    st.button("☀️ Light" if mode == "dark" else "🌙 Dark", key="mode", on_click=switch_mode,
+              help="Switch between light and dark mode")
 
 # Industry filter, at the top of every page.
 state.setdefault("industry", "All")
+# Phones hide the sidebar, so the account buttons are repeated here (only shown on narrow screens).
+with st.container(key="phone_account"):
+    with st.expander("👤 Account"):
+        account_box("_phone")
+
 industry = st.pills("Industry", ["All"] + list(INDUSTRIES), key="industry") or "All"
 try:
     secret = st.secrets["TMDB_KEY"]
@@ -284,7 +345,10 @@ catalog = Catalog(secret, industry, gemini)
 with sidebar_notes:
     if catalog.live:
         st.caption("This product uses the TMDB API but is not endorsed or certified by TMDB.")
-    st.caption("Likes, watched movies and reminders are saved in this browser only. They do not sync.")
+    if database:
+        st.caption("Likes, watched movies and reminders are saved to your account and follow you to other devices.")
+    else:
+        st.caption("Likes, watched movies and reminders are saved for your account in this browser only. They do not sync.")
 
 # Shown only on phones (see styles.css). The other pages stay in the sidebar.
 with st.container(key="bottom_nav", horizontal=True):
@@ -297,12 +361,14 @@ if not catalog.live:
     html('<span class="sample">SAMPLE DATA · fictional movies and drawn artwork</span>')
 if not state.storage_ok:
     st.warning("This browser is blocking local storage, so likes and reminders will be lost on reload.")
+if db_problem:
+    st.warning("Could not reach the database, so your saved movies are not shown. Refresh to try again.")
 state.rendered = snapshot()
 
 
 # ---------- pages ----------
 def home():
-    html('<div class="hero"><div class="title">Find your next favourite film</div>'
+    html(f'<div class="hero">{logo(mode, 96)}<div class="title">Find your next <span>favourite film</span></div>'
          '<div class="sub">Search by title, or explore by actor, story or mood.</div></div>')
     query = st.text_input("Search movies", placeholder="Type a movie title", key="search")
     if query.strip():
@@ -495,7 +561,7 @@ def liked_movies():
         st.button("Browse trending", on_click=go, args=("Trending",), type="primary")
 
 
-if not state.loaded:
+if not state.loaded and not db_problem:
     st.caption("Loading your saved movies...")
 try:
     {"Home": home, "Trending": trending, "For You": for_you, "By Actor": by_actor,
@@ -507,4 +573,7 @@ except RuntimeError as error:
     st.button("Try again")
 
 # Runs last, so it saves the newest changes. Nothing is written until the old data has been read.
-store({n: state[n] for n in ("liked", "watched", "reminders")} if state.loaded else None, load_saved)
+if database:
+    save_to_database()
+else:
+    store({n: state[n] for n in NAMES} if state.loaded else None, load_saved, owner)
