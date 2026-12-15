@@ -84,7 +84,7 @@ def _request(key, path, params, attempts=3, timeout=15):
     raise RuntimeError("Could not connect to TMDB. Check your internet connection.")
 
 
-@st.cache_data(ttl=3600, show_spinner=False)
+@st.cache_data(ttl=900, show_spinner=False)
 def _get(key, path, **params):
     return _request(key, path, params)
 
@@ -347,13 +347,16 @@ class Catalog:
         return self._convert(_download_library(self.key, jobs))
 
     def trailer(self, movie):
-        """The best YouTube trailer (or teaser) TMDB lists for a movie, or None."""
+        """The newest official YouTube trailer TMDB lists for a movie, or None.
+
+        Only videos TMDB marks as official (uploaded by the studio or distributor) are used,
+        so fan-made videos, teasers, clips and other uploads are never shown."""
         videos = _get(self.key, f"/movie/{movie['id'][1:]}/videos",
                       include_video_language="en,hi,te,ta,kn,ml,ru,ko,ja,null")["results"]
-        videos = [v for v in videos if v.get("site") == "YouTube" and v.get("type") in ("Trailer", "Teaser")]
+        videos = [v for v in videos if v.get("site") == "YouTube" and v.get("type") == "Trailer"
+                  and v.get("official") is True]
         return max(videos, default=None, key=lambda v: (
-            v["type"] == "Trailer", bool(v.get("official")), v.get("iso_639_1") == movie.get("lang"),
-            v.get("published_at") or ""))
+            v.get("iso_639_1") == movie.get("lang"), v.get("published_at") or ""))
 
     def library(self):
         """Movies that recommendations and the description search choose from."""

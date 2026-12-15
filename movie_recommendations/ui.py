@@ -266,9 +266,7 @@ def show_trailer(movie):
         st.video(url, autoplay=state.get("play", False))
         st.link_button("Open on YouTube", url)
     else:
-        st.info("TMDB has no trailer for this movie.")
-        st.link_button("Search YouTube", "https://www.youtube.com/results?search_query="
-                       + quote_plus(f"{movie['title']} {movie['year'] or ''} trailer"))
+        st.info("No official trailer is available for this movie yet.")
 
 
 @st.dialog("Movie details", width="large", on_dismiss=close_detail)
