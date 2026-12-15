@@ -18,6 +18,7 @@ img {width:100%; aspect-ratio:2/3; object-fit:cover; border-radius:8px; display:
 .name {display:block; font-weight:700; margin-top:8px; line-height:1.3;}
 .meta,.story {color:var(--lp-muted); font-size:13px; margin-top:3px; line-height:1.4;}
 .meta b {color:var(--lp-link);}
+.leep {color:var(--lp-link); font-weight:700; white-space:nowrap;}
 .reason {color:var(--lp-link); font-size:12.5px; margin-top:6px;}
 .heart {position:absolute; top:16px; right:16px; width:42px; height:42px; border-radius:50%;
         border:1px solid var(--lp-border); background:var(--lp-card); color:var(--lp-text); font-size:22px; line-height:1;}
@@ -50,13 +51,55 @@ img {width:100%; aspect-ratio:2/3; object-fit:cover; border-radius:8px; display:
   .card {padding:7px;}
 }
 @media (prefers-reduced-motion:reduce) {.card {transition:none;} .card:hover {transform:none;}}
+/* Carousel: the same cards in one row that scrolls sideways. */
+.rail {position:relative;}
+.grid.carousel {--per:6; --gap:16px; display:flex; gap:var(--gap); overflow-x:auto; scroll-snap-type:x proximity;
+                scroll-behavior:smooth; scrollbar-width:none; padding:6px 2px 10px;}
+.grid.carousel::-webkit-scrollbar {display:none;}
+.grid.carousel .card {flex:0 0 calc((100% - (var(--per) - 1) * var(--gap)) / var(--per)); min-width:0; scroll-snap-align:start;}
+.arrow {position:absolute; top:38%; z-index:2; width:44px; height:44px; border-radius:50%; font-size:22px; line-height:1;
+        background:var(--lp-card); color:var(--lp-text); border:1px solid var(--lp-border); box-shadow:0 2px 10px rgba(0,0,0,.35);}
+.arrow:hover {border-color:var(--lp-accent); color:var(--lp-link);}
+.arrow[hidden] {display:none;}
+.arrow.prev {left:-10px;} .arrow.next {right:-10px;}
+@media (max-width:1299px) {.grid.carousel {--per:5;}}
+@media (max-width:1100px) {.grid.carousel {--per:4;}}
+@media (max-width:760px) {.grid.carousel {--per:3;}}
+@media (max-width:640px) {.grid.carousel {--per:2; --gap:10px;} .arrow {width:38px; height:38px;} .arrow.prev {left:-4px;} .arrow.next {right:-4px;}}
+@media (min-width:1600px) {.grid.carousel {--gap:22px;}}
 """
 
 GRID_JS = """
 export default function({data, parentElement, setTriggerValue}) {
+  const carousel = data.fill === 'carousel';
   let root = parentElement.querySelector('.grid');
-  if (!root) { root = document.createElement('div'); parentElement.appendChild(root); }
-  root.className = 'grid ' + (data.people ? 'people' : '') + (data.fill === 'six' ? ' six' : '');
+  if (!root) {
+    root = document.createElement('div');
+    if (carousel) {
+      const rail = document.createElement('div');
+      rail.className = 'rail';
+      rail.appendChild(root);
+      parentElement.appendChild(rail);
+      const arrow = (cls, label, text, direction) => {
+        const el = document.createElement('button');
+        el.type = 'button'; el.className = 'arrow ' + cls; el.textContent = text; el.setAttribute('aria-label', label);
+        el.onclick = () => root.scrollBy({left: direction * root.clientWidth * 0.9, behavior: 'smooth'});
+        rail.appendChild(el);
+        return el;
+      };
+      const prev = arrow('prev', 'Scroll left', '‹', -1);
+      const next = arrow('next', 'Scroll right', '›', 1);
+      root.arrows = () => {
+        prev.hidden = root.scrollLeft < 8;
+        next.hidden = root.scrollLeft + root.clientWidth >= root.scrollWidth - 8;
+      };
+      root.addEventListener('scroll', () => root.arrows(), {passive: true});
+    } else {
+      parentElement.appendChild(root);
+    }
+  }
+  const kept = root.scrollLeft;
+  root.className = 'grid ' + (carousel ? 'carousel ' : '') + (data.people ? 'people' : '') + (data.fill === 'six' ? ' six' : '');
   root.replaceChildren();
   root.dataset.fill = data.fill;
   const add = (parent, tag, cls, text) => {
@@ -73,7 +116,7 @@ export default function({data, parentElement, setTriggerValue}) {
     el.onclick = () => setTriggerValue('action', {type, id});
     return el;
   };
-  const image = (parent, src, alt) => { const el = add(parent, 'img'); el.src = src; el.alt = alt; };
+  const image = (parent, src, alt) => { const el = add(parent, 'img'); el.loading = 'lazy'; el.src = src; el.alt = alt; };
   for (const item of data.items) {
     if (data.people) {
       const el = button(root, 'person', null, 'actor', item.id);
@@ -88,6 +131,7 @@ export default function({data, parentElement, setTriggerValue}) {
     add(open, 'span', 'name', item.title);
     const meta = add(card, 'div', 'meta', item.meta + ' ');
     if (item.rating) add(meta, 'b', '', '★ ' + item.rating + ' ' + item.source);
+    if (item.score) add(meta, 'span', 'leep', ' · LEEP ' + item.score);
     if (item.reason) add(card, 'div', 'reason', item.reason);
     if (item.story) add(card, 'div', 'story', item.story);
     const play = button(card, 'trailer', 'Watch trailer of ' + item.title, 'trailer', item.id);
@@ -104,6 +148,7 @@ export default function({data, parentElement, setTriggerValue}) {
   // Show only complete rows, whatever the screen width.
   const fit = () => {
     if (!root.offsetWidth) return;
+    if (root.dataset.fill === 'carousel') { root.arrows(); return; }
     const cards = [...root.children];
     const columns = getComputedStyle(root).gridTemplateColumns.split(' ').length;
     let count = cards.length;
@@ -118,6 +163,10 @@ export default function({data, parentElement, setTriggerValue}) {
     root.watching.observe(root);
   }
   fit();
+  if (carousel) {
+    root.scrollTo({left: kept, behavior: 'instant'});
+    root.arrows();
+  }
 }
 """
 

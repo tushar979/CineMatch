@@ -1,4 +1,6 @@
 """Saves users, their likes, watched movies and reminders in Supabase (tables are in schema.sql)."""
+from datetime import datetime, timedelta, timezone
+
 import requests
 
 NAMES = ("liked", "watched", "reminders")
@@ -24,6 +26,10 @@ class Database:
             status = getattr(getattr(error, "response", None), "status_code", type(error).__name__)
             print(f"Database {method} {table} failed: {status}")
             raise RuntimeError("database unavailable") from None
+
+    def select(self, table, params):
+        """Read rows from any table (used for the editorial content)."""
+        return self._call("GET", table, {("or" if k == "or_" else k): v for k, v in params.items()})
 
     def sign_in(self, user_id, email, name):
         """Record the user and return their role. The role is never sent, so it cannot be changed from here."""
@@ -54,7 +60,11 @@ class Database:
                  "details": m} for app_id, m in movies.items()]
         self._call("POST", "movies", {"on_conflict": "app_id"}, rows, "resolution=ignore-duplicates,return=minimal")
         found = self._call("GET", "movies", {"app_id": _in(movies), "select": "id,app_id"})
-        return {row["app_id"]: row["id"] for row in found}
+        ids = {row["app_id"]: row["id"] for row in found}
+        if len(ids) != len(movies):  # a movie could not be stored, so do not write a half-saved list
+            print("Database could not store every movie")
+            raise RuntimeError("database unavailable")
+        return ids
 
     def save(self, user_id, before, now):
         """Write only what changed here, so changes made on another device are not lost."""
@@ -83,6 +93,81 @@ class Database:
                                {column: False})
             self._call("DELETE", "user_watchlists", {**mine, "watched": "is.false", "reminder": "is.false"})
         return self.load(user_id)
+
+    # ---------- OMDb cache ----------
+    def omdb_get(self, imdb_id):
+        since = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat()
+        try:
+            rows = self._call("GET", "omdb_cache", {"imdb_id": f"eq.{imdb_id}", "checked_at": f"gte.{since}", "select": "*"})
+        except RuntimeError:
+            return None
+        return rows[0] if rows else None
+
+    def omdb_put(self, imdb_id, data):
+        row = {k: data.get(k) for k in ("imdb_rating", "imdb_votes", "rotten_tomatoes", "metascore", "awards")}
+        try:
+            self._call("POST", "omdb_cache", {"on_conflict": "imdb_id"},
+                       {**row, "imdb_id": imdb_id, "checked_at": datetime.now(timezone.utc).isoformat()},
+                       "resolution=merge-duplicates,return=minimal")
+        except RuntimeError:
+            pass
+
+    # ---------- administrator actions. Each one re-checks the role in the database. ----------
+    def is_admin(self, user_id):
+        rows = self._call("GET", "users", {"id": f"eq.{user_id}", "select": "role"})
+        return bool(rows) and rows[0]["role"] == "admin"
+
+    def _admin(self, user_id):
+        if not self.is_admin(user_id):
+            raise PermissionError("Only administrators can do this.")
+
+    def ensure_movie(self, movie):
+        """Store (or refresh) the movie row that editorial choices point to, and return its number."""
+        row = {"app_id": movie["id"], "title": movie["title"], "release_year": movie.get("year"),
+               "release_date": movie.get("date") or None, "language": movie.get("lang"),
+               "overview": movie.get("story"), "poster_url": movie.get("poster"), "details": movie, "is_published": True,
+               "tmdb_id": int(movie["id"][1:]) if movie["id"][:1] == "t" and movie["id"][1:].isdigit() else None}
+        self._call("POST", "movies", {"on_conflict": "app_id"}, row, "resolution=merge-duplicates,return=minimal")
+        found = self._call("GET", "movies", {"app_id": f"eq.{movie['id']}", "select": "id"})
+        if not found:
+            raise RuntimeError("database unavailable")
+        return found[0]["id"]
+
+    def scores_list(self, user_id):
+        self._admin(user_id)
+        return self._call("GET", "cinematic_scores", {"select": "*,movies(app_id,title,details)", "order": "updated_at.desc"})
+
+    def save_score(self, user_id, movie, values, explanation, provisional, published):
+        self._admin(user_id)
+        movie_id = self.ensure_movie(movie)
+        self._call("POST", "cinematic_scores", {"on_conflict": "movie_id"},
+                   {"movie_id": movie_id, **values, "explanation": explanation or None, "audience_provisional": provisional,
+                    "is_published": published, "updated_by": user_id, "updated_at": datetime.now(timezone.utc).isoformat()},
+                   "resolution=merge-duplicates,return=minimal")
+
+    def delete_score(self, user_id, movie_id):
+        self._admin(user_id)
+        self._call("DELETE", "cinematic_scores", {"movie_id": f"eq.{movie_id}"})
+
+    def picks_list(self, user_id):
+        self._admin(user_id)
+        return self._call("GET", "editors_choice", {"select": "*,movies(app_id,title,details)", "order": "position.asc,id.asc"})
+
+    def save_pick(self, user_id, movie, fields):
+        self._admin(user_id)
+        movie_id = self.ensure_movie(movie)
+        self._call("POST", "editors_choice", {"on_conflict": "movie_id,category"}, {"movie_id": movie_id, **fields,
+                   "updated_at": datetime.now(timezone.utc).isoformat()}, "resolution=merge-duplicates,return=minimal")
+
+    def update_pick(self, user_id, pick_id, **fields):
+        self._admin(user_id)
+        allowed = {k: v for k, v in fields.items() if k in ("position", "is_published", "is_featured")}
+        if allowed:
+            self._call("PATCH", "editors_choice", {"id": f"eq.{pick_id}"}, allowed)
+
+    def delete_pick(self, user_id, pick_id):
+        self._admin(user_id)
+        self._call("DELETE", "editors_choice", {"id": f"eq.{pick_id}"})
 
 
 def _in(values):

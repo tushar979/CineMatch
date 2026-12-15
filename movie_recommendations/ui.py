@@ -11,6 +11,9 @@ from catalog import INDUSTRIES, Catalog, mixed_picks
 from components import grid, store
 from auth import account_box, require_login
 from brand import BRAND, favicon, logo, theme_css
+import admin
+import omdb
+import store
 from db import NAMES, Database
 from discovery import personal_picks, search_people, series_of
 
@@ -269,6 +272,19 @@ def show_trailer(movie):
         st.info("No official trailer is available for this movie yet.")
 
 
+def show_ratings(movie):
+    """IMDb rating from OMDb."""
+    try:
+        found = omdb.for_movie(catalog, database, omdb_key, movie)
+    except RuntimeError as error:
+        st.caption(str(error))
+        return
+    if found and found.get("imdb_rating"):
+        votes = f" ({found['imdb_votes']:,} votes)" if found.get("imdb_votes") else ""
+        st.markdown(f"**IMDb** ★ {found['imdb_rating']}{votes}")
+        st.caption("IMDb rating from OMDb.")
+
+
 @st.dialog("Movie details", width="large", on_dismiss=close_detail)
 def details(movie):
     if state.get("play"):
@@ -285,6 +301,7 @@ def details(movie):
         score = f"★ {movie['rating']} ({source} rating)" if movie["rating"] else "Not yet rated"
         st.write(f"{movie['year'] or release_text(movie)} · {score}")
         st.write("**Genre:** " + (", ".join(movie["genres"]) or "Not listed"))
+        show_ratings(movie)
         st.write(movie["story"])
         liked = movie["id"] in state.liked
         with st.container(key="liked_button" if liked else "like_button"):
@@ -312,6 +329,9 @@ with st.sidebar:
         count = f"  ({len(state.liked)})" if label == "Liked Movies" and state.liked else ""
         st.button(f"{icon}  {label}{count}", key=f"nav_{label}", on_click=go, args=(label,),
                   type="primary" if state.page == label else "tertiary", width="stretch")
+    if state.get("role") == "admin":
+        st.button("🛡️  Admin", key="nav_Admin", on_click=go, args=("Admin",),
+                  type="primary" if state.page == "Admin" else "tertiary", width="stretch")
     account_box()
     sidebar_notes = st.container()
 
@@ -339,6 +359,10 @@ try:
 except Exception:
     gemini = ""
 catalog = Catalog(secret, industry, gemini)
+try:
+    omdb_key = st.secrets["OMDB_API_KEY"]
+except Exception:
+    omdb_key = ""
 
 with sidebar_notes:
     if catalog.live:
@@ -386,6 +410,98 @@ def home():
         cards("home_starters", catalog.trending()[:24], fill="preview")
     shelf("Coming Soon", "Upcoming")
     cards("home_soon", catalog.upcoming()[:24], upcoming=True, fill="preview")
+    editors_block()
+    gems_block()
+    vault_block()
+
+
+# ---------- editorial sections: Editor's Choice, Hidden Gems, The Cinematic Vault Collections ----------
+VAULT_TABS = ["World Cinema", "Indian Cinema"]
+NOTHING_PUBLISHED = "Nothing has been published here yet."
+
+
+def short(text, limit=110):
+    return text if len(text) <= limit else text[:limit - 1].rsplit(" ", 1)[0] + "…"
+
+
+def editor_items():
+    picks = store.editors_choice(database)
+    return [p["movie"] for p in picks], {p["movie"]["id"]: short(f"{p['category']}: {p['note']}" if p["note"] else p["category"])
+                                         for p in picks}
+
+
+def gem_items():
+    gems = store.hidden_gems(database)
+    return [g["movie"] for g in gems], {g["movie"]["id"]: short(g["note"] or "💎 Hidden Gem") for g in gems}
+
+
+def vault_items(tab, pages=1):
+    """Movies and a short line for each, for one tab of the collections."""
+    added, hidden = store.collection_changes(database, tab)
+    movies = {m["id"]: m for m in added}
+    for m in catalog.vault_list(tab, pages):
+        movies.setdefault(m["id"], m)
+    return [m for i, m in movies.items() if i not in hidden], {}
+
+
+def editors_block():
+    shelf("EDITOR'S CHOICE", "Editor's Choice")
+    movies, notes = editor_items()
+    if movies:
+        cards("home_editors", movies[:24], notes, fill="carousel")
+    else:
+        st.caption(NOTHING_PUBLISHED)
+
+
+def gems_block():
+    shelf("HIDDEN GEMS", "Hidden Gems")
+    movies, notes = gem_items()
+    if movies:
+        cards("home_gems", movies[:24], notes, fill="carousel")
+    else:
+        st.caption(NOTHING_PUBLISHED)
+
+
+def vault_block():
+    def before():
+        state.coll_tab = state.get("vault_tab") or VAULT_TABS[0]
+
+    shelf("THE CINEMATIC VAULT COLLECTIONS", "Collection", before)
+    tab = st.pills("Collection", VAULT_TABS, default=VAULT_TABS[0], key="vault_tab", label_visibility="collapsed") or VAULT_TABS[0]
+    movies, notes = vault_items(tab)
+    if movies:
+        cards(f"vault_{tab}", movies[:24], notes, fill="carousel")
+    else:
+        st.info(f"No movies in {tab} yet.")
+
+
+def listing(key, movies, notes):
+    """A full page of cards, 30 at a time."""
+    if not movies:
+        st.info(NOTHING_PUBLISHED)
+        return
+    limit = state.setdefault(f"n_{key}", 30)
+    more = len(movies) > limit
+    cards(key, movies[:limit], notes, fill="rows" if more else "all")
+    if more:
+        show_more_button(key)
+
+
+def editors_page():
+    html('<div class="title">Editor\'s Choice</div><div class="sub">Films chosen by hand by the Leep editor.</div>')
+    listing("editors_all", *editor_items())
+
+
+def gems_page():
+    html('<div class="title">Hidden Gems</div><div class="sub">Well-loved films that fewer people have found.</div>')
+    listing("gems_all", *gem_items())
+
+
+def collection_page():
+    html('<div class="title">The Cinematic Vault Collections</div>')
+    tab = st.pills("Collection", VAULT_TABS, key="coll_tab", label_visibility="collapsed") or VAULT_TABS[0]
+    movies, notes = vault_items(tab, pages=3)
+    listing(f"vault_all_{tab}", movies, notes)
 
 
 def trending():
@@ -563,7 +679,9 @@ if not state.loaded and not db_problem:
     st.caption("Loading your saved movies...")
 try:
     {"Home": home, "Trending": trending, "For You": for_you, "By Actor": by_actor,
-     "By Description": by_description, "Upcoming": upcoming, "Liked Movies": liked_movies}[state.page]()
+     "By Description": by_description, "Upcoming": upcoming, "Liked Movies": liked_movies,
+     "Editor's Choice": editors_page, "Hidden Gems": gems_page, "Collection": collection_page,
+     "Admin": lambda: admin.render(database, catalog, owner, omdb_key)}[state.page]()
     if state.detail:
         details(state.detail)
 except RuntimeError as error:

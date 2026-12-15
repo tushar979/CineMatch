@@ -22,6 +22,10 @@ INDUSTRIES = {"Bollywood": ["hi"], "South Indian": ["te", "ta", "kn", "ml"], "Ho
               "Russian cinema": ["ru"], "Korean cinema": ["ko"], "Japanese cinema": ["ja"]}
 
 
+WORLD_LANGUAGES = ["fr", "es", "it", "de", "ja", "ko", "ru", "zh", "fa", "sv", "pt", "tr", "pl", "da"]
+INDIAN_LANGUAGES = ["hi", "ta", "te", "kn", "ml", "bn", "mr", "pa"]
+
+
 def _interleave(lists):
     """Take one item from each list in turn, skipping repeats."""
     merged = {}
@@ -246,6 +250,32 @@ class Catalog:
     def _discover(self, params, pages):
         return _interleave([_pages(self.key, "/discover/movie", {**params, **language}, pages)
                             for language in self._language_settings(self.industry)])
+
+    def vault_list(self, name, pages=1):
+        """Top-rated films for the World Cinema and Indian Cinema collections (not affected by the industry filter)."""
+        if not self.live:
+            wanted = {"World Cinema": ("Russian cinema", "Korean cinema", "Japanese cinema"),
+                      "Indian Cinema": ("Bollywood", "South Indian")}[name]
+            return [m for m in MOVIES if self.industry_of(m) in wanted]
+        codes, votes = (WORLD_LANGUAGES, 1500) if name == "World Cinema" else (INDIAN_LANGUAGES, 300)
+
+        def one(code):
+            try:
+                return _pages(self.key, "/discover/movie", {"sort_by": "vote_average.desc", "vote_count.gte": votes,
+                                                            "with_original_language": code}, pages)
+            except RuntimeError:
+                return []
+
+        with ThreadPoolExecutor(8) as pool:
+            lists = list(pool.map(one, codes))
+        return self._convert(_interleave(lists))
+
+    def imdb_id(self, movie):
+        """IMDb ID from TMDB's external IDs, or None."""
+        try:
+            return _get(self.key, f"/movie/{movie['id'][1:]}/external_ids").get("imdb_id") or None
+        except RuntimeError:
+            return None
 
     def industry_of(self, movie):
         if movie.get("industry"):  # sample movies
