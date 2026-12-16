@@ -55,7 +55,8 @@ def hidden_gems(db):
     for row in rows:
         movie = _movie(row)
         if movie:
-            gems.append({"movie": movie, "categories": row.get("categories") or [], "note": (row.get("description") or "").strip()})
+            gems.append({"movie": movie, "categories": row.get("categories") or [], "note": (row.get("description") or "").strip(),
+                         "status": row["status"], "eligibility": row.get("eligibility")})
     return gems
 
 

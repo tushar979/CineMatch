@@ -3,6 +3,7 @@ from datetime import date
 
 import streamlit as st
 
+import gems
 import omdb
 import store
 
@@ -139,6 +140,185 @@ def _picks_tab(db, catalog, owner):
             st.rerun()
 
 
+def _gems_tab(db, tmdb_key, owner, omdb_key):
+    st.markdown("#### Automatic discovery")
+    state = db.setting_get(gems.STATE_KEY) or {}
+    if state.get("at"):
+        st.caption(f"Last refresh: {state['at'][:16].replace('T', ' ')} UTC"
+                   + (f" · checked {state['checked']}, added {state['added']}" if "added" in state else "")
+                   + (f" · {state['message']}" if state.get("message") else ""))
+    else:
+        st.caption("No refresh yet. One runs by itself when a visitor arrives and the last one is over 24 hours old.")
+    limits = gems.thresholds(db)
+    with st.expander("Thresholds"):
+        one, two, three = st.columns(3)
+        new = {"tmdb_rating": one.number_input("Minimum TMDB rating", 0.0, 10.0, float(limits["tmdb_rating"]), 0.1, key="g_tr"),
+               "tmdb_votes": int(two.number_input("Minimum TMDB votes", 0, 1000000, int(limits["tmdb_votes"]), 50, key="g_tv")),
+               "tmdb_max_votes": int(three.number_input("Maximum TMDB votes (keeps it hidden)", 0, 10000000, int(limits["tmdb_max_votes"]), 500, key="g_tm")),
+               "imdb_rating": one.number_input("Minimum IMDb rating", 0.0, 10.0, float(limits["imdb_rating"]), 0.1, key="g_ir"),
+               "imdb_votes": int(two.number_input("Minimum IMDb votes", 0, 10000000, int(limits["imdb_votes"]), 500, key="g_iv")),
+               "candidates": int(three.number_input("Films checked per refresh", 5, 200, int(limits["candidates"]), 5, key="g_c"))}
+        if st.button("Save thresholds", key="g_save"):
+            try:
+                db.admin_setting(owner, gems.SETTINGS_KEY, new)
+                st.success("Saved. They apply from the next refresh.")
+            except (PermissionError, RuntimeError) as error:
+                st.error(str(error))
+    if st.button("Refresh now", type="primary", key="g_refresh"):
+        with st.spinner("Looking for Hidden Gems. This can take a minute."):
+            added, message = gems.refresh(db, tmdb_key, omdb_key)
+        store.clear()
+        st.success(message) if added else st.info(message)
+    st.markdown("#### Hidden Gems")
+    rows = db.gems_list(owner)
+    if not rows:
+        st.caption("None yet.")
+    for row in rows:
+        movie = row.get("movies") or {}
+        name, status, act = st.columns([5, 2, 3], vertical_alignment="center")
+        facts = (movie.get("details") or {}).get("gem") or {}
+        name.markdown(f"**{movie.get('title', 'Unknown')}** · {', '.join(row.get('categories') or [])}  \n"
+                      f"IMDb {facts.get('imdb_rating', '?')} · rank {row.get('eligibility')}")
+        status.caption(row["status"].capitalize() + ("" if row["is_published"] else " · hidden"))
+        choice = act.selectbox("Set", ["auto", "featured", "excluded"], index=["auto", "featured", "excluded"].index(row["status"]),
+                               key=f"g_{row['movie_id']}", label_visibility="collapsed")
+        if choice != row["status"]:
+            try:
+                db.gem_update(owner, row["movie_id"], status=choice)
+                store.clear()
+                st.rerun()
+            except (PermissionError, RuntimeError) as error:
+                st.error(str(error))
+
+
+def _collections_tab(db, catalog, owner):
+    name = st.radio("Collection", ["World Cinema", "Indian Cinema"], horizontal=True, key="col_name")
+    st.caption("Each collection fills itself from TMDB's top-rated films. Add films it missed, or hide ones you do not want.")
+    try:
+        rows = db.collection_list(owner, name)
+    except RuntimeError:
+        st.error("The database could not be reached.")
+        return
+    added = [r for r in rows if r["action"] == "add"]
+    hidden = [r for r in rows if r["action"] == "hide"]
+
+    st.markdown("#### Add a film")
+    movie = _picker(catalog, "col_add", skip={(r.get("movies") or {}).get("app_id") for r in added})
+    if movie:
+        order = st.number_input("Display order (1 = first)", 1, 999, len(added) + 1, key="col_order")
+        if st.button("Add to collection", type="primary", key="col_add_btn"):
+            try:
+                db.collection_set(owner, name, movie, "add", order)
+                store.clear()
+                st.success(f"{movie['title']} added.")
+                st.rerun()
+            except (PermissionError, RuntimeError) as error:
+                st.error(str(error))
+
+    st.markdown("#### Added by you")
+    if not added:
+        st.caption("Nothing added yet.")
+    for pos, row in enumerate(added):
+        title = (row.get("movies") or {}).get("title", "Unknown")
+        label, up, down, remove = st.columns([6, 1, 1, 2], vertical_alignment="center")
+        label.markdown(f"**{title}** · order {row['position']}")
+        for button, step, other in ((up, -1, "▲"), (down, 1, "▼")):
+            target = pos + step
+            if button.button(other, key=f"col_{step}_{row['id']}", disabled=not 0 <= target < len(added)):
+                try:
+                    neighbour = added[target]
+                    db.collection_move(owner, row["id"], neighbour["position"] if neighbour["position"] != row["position"] else row["position"] + step)
+                    db.collection_move(owner, neighbour["id"], row["position"])
+                    store.clear()
+                    st.rerun()
+                except (PermissionError, RuntimeError) as error:
+                    st.error(str(error))
+        if remove.button("Remove", key=f"col_rm_{row['id']}", width="stretch"):
+            try:
+                db.collection_remove(owner, row["id"])
+                store.clear()
+                st.rerun()
+            except (PermissionError, RuntimeError) as error:
+                st.error(str(error))
+
+    st.markdown("#### Hide a film from the automatic list")
+    hidden_ids = {(r.get("movies") or {}).get("app_id") for r in hidden}
+    try:
+        automatic = [m for m in catalog.vault_list(name, 2) if m["id"] not in hidden_ids][:60]
+    except RuntimeError as error:
+        automatic = []
+        st.error(str(error))
+    if automatic:
+        index = st.selectbox("Film", range(len(automatic)), key="col_hide_choice",
+                             format_func=lambda i: f"{automatic[i]['title']} ({automatic[i]['year'] or 'year unknown'})")
+        if st.button("Hide from this collection", key="col_hide_btn"):
+            try:
+                db.collection_set(owner, name, automatic[index], "hide")
+                store.clear()
+                st.rerun()
+            except (PermissionError, RuntimeError) as error:
+                st.error(str(error))
+    st.markdown("#### Hidden by you")
+    if not hidden:
+        st.caption("Nothing hidden.")
+    for row in hidden:
+        title = (row.get("movies") or {}).get("title", "Unknown")
+        label, show = st.columns([6, 2], vertical_alignment="center")
+        label.markdown(f"**{title}**")
+        if show.button("Show again", key=f"col_show_{row['id']}", width="stretch"):
+            try:
+                db.collection_remove(owner, row["id"])
+                store.clear()
+                st.rerun()
+            except (PermissionError, RuntimeError) as error:
+                st.error(str(error))
+
+
+def _stats_tab(db, owner):
+    try:
+        data = db.stats(owner)
+    except RuntimeError:
+        st.error("The database could not be reached.")
+        return
+    one, two, three, four = st.columns(4)
+    one.metric("Users", data["users"])
+    two.metric("Likes", data["likes"])
+    three.metric("Watched", data["watched"])
+    four.metric("Reminders", data["reminders"])
+    one, two, three = st.columns(3)
+    one.metric("Editor's Choice picks", data["picks"])
+    two.metric("Hidden Gems (auto / featured)", f"{data['gems']['auto']} / {data['gems']['featured']}")
+    three.metric("Hidden Gems excluded", data["gems"]["excluded"])
+    st.markdown("#### Most liked movies")
+    if data["top_liked"]:
+        st.dataframe([{"Movie": t, "Likes": n} for t, n in data["top_liked"]], hide_index=True, width="stretch")
+    else:
+        st.caption("No likes yet.")
+
+
+def _movies_tab(db, owner):
+    st.caption("Movies saved by the site (liked, picked or found as gems). Hiding one removes it from public Editor's Choice, Hidden Gems and collections.")
+    query = st.text_input("Search saved movies", key="mv_q")
+    try:
+        rows = db.movies_list(owner, query)
+    except RuntimeError:
+        st.error("The database could not be reached.")
+        return
+    if not rows:
+        st.caption("No movies found.")
+    for row in rows:
+        name, action = st.columns([6, 2], vertical_alignment="center")
+        name.markdown(f"**{row['title']}** ({row.get('release_year') or 'year unknown'})" + ("" if row["is_published"] else " · hidden"))
+        label = "Hide" if row["is_published"] else "Show"
+        if action.button(label, key=f"mv_{row['id']}", width="stretch"):
+            try:
+                db.movie_publish(owner, row["id"], not row["is_published"])
+                store.clear()
+                st.rerun()
+            except (PermissionError, RuntimeError) as error:
+                st.error(str(error))
+
+
 def render(db, catalog, owner, omdb_key):
     st.markdown('<div class="title">Administration</div>', unsafe_allow_html=True)
     try:
@@ -149,6 +329,15 @@ def render(db, catalog, owner, omdb_key):
     if not allowed:
         st.error("Only administrators can open this page.")
         return
-    (picks_tab,) = st.tabs(["Editor's Choice"])
+    picks_tab, gems_tab, collections_tab, movies_tab, stats_tab = st.tabs(
+        ["Editor's Choice", "Hidden Gems", "Collections", "Movies", "Statistics"])
     with picks_tab:
         _picks_tab(db, catalog, owner)
+    with gems_tab:
+        _gems_tab(db, catalog.key, owner, omdb_key)
+    with collections_tab:
+        _collections_tab(db, catalog, owner)
+    with movies_tab:
+        _movies_tab(db, owner)
+    with stats_tab:
+        _stats_tab(db, owner)

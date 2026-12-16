@@ -8,6 +8,23 @@ import streamlit as st
 
 from brand import BRAND, logo
 
+# The login library waits only 5 seconds for Auth0, which fails on a slow connection.
+# Give it 30 seconds. Done once; harmless if the module is missing.
+for _module_name in ("httpx", "httpx2"):  # the library is called httpx2 in newer versions
+    try:
+        _module = __import__(_module_name)
+        if not getattr(_module.AsyncClient, "_leep_patient", False):
+            def _make(original, module):
+                def _patient_init(self, *args, **kwargs):
+                    kwargs["timeout"] = module.Timeout(30.0)  # replaces the library's own 5 seconds
+                    original(self, *args, **kwargs)
+                return _patient_init
+
+            _module.AsyncClient.__init__ = _make(_module.AsyncClient.__init__, _module)
+            _module.AsyncClient._leep_patient = True
+    except (ImportError, AttributeError):
+        pass
+
 # Auth0's standard name for its email and password user list.
 PASSWORD_DATABASE = "Username-Password-Authentication"
 

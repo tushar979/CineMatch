@@ -12,6 +12,7 @@ from components import grid, store
 from auth import account_box, require_login
 from brand import BRAND, favicon, logo, theme_css
 import admin
+import gems
 import omdb
 import store
 from db import NAMES, Database
@@ -273,7 +274,12 @@ def show_trailer(movie):
 
 
 def show_ratings(movie):
-    """IMDb rating from OMDb."""
+    """IMDb rating from OMDb, with a clear reason when it cannot be shown."""
+    if not movie["id"].startswith("t"):
+        return
+    if not omdb_key:
+        st.caption("IMDb rating is off. Add OMDB_API_KEY to the app's secrets to show it.")
+        return
     try:
         found = omdb.for_movie(catalog, database, omdb_key, movie)
     except RuntimeError as error:
@@ -282,11 +288,82 @@ def show_ratings(movie):
     if found and found.get("imdb_rating"):
         votes = f" ({found['imdb_votes']:,} votes)" if found.get("imdb_votes") else ""
         st.markdown(f"**IMDb** ★ {found['imdb_rating']}{votes}")
-        st.caption("IMDb rating from OMDb.")
+    else:
+        st.caption("IMDb rating is not available for this film.")
+
+
+def badges(movie):
+    """Small tags when the admin picked this film or it was found as a Hidden Gem."""
+    tags = []
+    for pick in store.editors_choice(database):
+        if pick["movie"]["id"] == movie["id"]:
+            tags.append(f"⭐ Editor's Choice · {pick['category']}")
+            break
+    if any(g["movie"]["id"] == movie["id"] for g in store.hidden_gems(database)):
+        tags.append("💎 Hidden Gem")
+    if tags:
+        st.markdown(" &nbsp; ".join(f"**{t}**" for t in tags))
+
+
+def show_similar(movie):
+    """Posters of similar films, and a way to open one."""
+    try:
+        films = catalog.similar(movie)
+    except RuntimeError:
+        return
+    if not films:
+        return
+    st.markdown("**Similar movies**")
+    tiles = "".join(
+        f'<div style="flex:0 0 84px;text-align:center;font-size:12px;line-height:1.25">'
+        f'<img src="{escape(art.poster(m))}" alt="{escape(m["title"])}" loading="lazy" style="width:84px;height:124px;object-fit:cover;border-radius:8px">'
+        f'<div style="margin-top:4px;font-weight:600">{escape(m["title"])}</div></div>' for m in films)
+    st.markdown(f'<div style="display:flex;gap:10px;overflow-x:auto;padding-bottom:6px">{tiles}</div>', unsafe_allow_html=True)
+    index = st.selectbox("Open a similar movie", range(len(films)), key="d_similar",
+                         format_func=lambda i: f"{films[i]['title']} ({films[i]['year'] or 'year unknown'})")
+    if st.button("Open", key="d_similar_open"):
+        state.detail, state.play = films[index], False
+        st.rerun()
+
+
+def show_cast(extras):
+    """Director and crew, then the cast with photos. The full list is one click away."""
+    if extras is None:
+        st.caption("Cast and crew could not be loaded right now.")
+        return
+    found = extras
+    if found["runtime"]:
+        st.write(f"**Runtime:** {found['runtime'] // 60}h {found['runtime'] % 60:02d}m")
+    for label, names in found["crew"].items():
+        st.write(f"**{label}:** {', '.join(names)}")
+    cast = found["cast"]
+    if not cast:
+        st.caption("Cast is not listed yet.")
+        return
+    st.markdown("**Cast**")
+    tiles = "".join(
+        '<div style="flex:0 0 84px;text-align:center;font-size:12px;line-height:1.25">'
+        + (f'<img src="{escape(photo)}" alt="{escape(name)}" loading="lazy" style="width:84px;height:110px;object-fit:cover;border-radius:8px">'
+           if photo else
+           f'<div style="width:84px;height:110px;border-radius:8px;background:rgba(128,128,128,.25);display:flex;align-items:center;'
+           f'justify-content:center;font-size:26px">{escape(name[:1])}</div>')
+        + f'<div style="margin-top:4px;font-weight:600">{escape(name)}</div><div style="opacity:.7">{escape(role)}</div></div>'
+        for name, role, photo in cast[:12])
+    st.markdown(f'<div style="display:flex;gap:10px;overflow-x:auto;padding-bottom:6px">{tiles}</div>', unsafe_allow_html=True)
+    if len(cast) > 12:
+        with st.expander(f"View full cast ({len(cast)})"):
+            for name, role, _ in cast:
+                st.write(f"**{name}**" + (f" as {role}" if role else ""))
 
 
 @st.dialog("Movie details", width="large", on_dismiss=close_detail)
 def details(movie):
+    try:
+        extras = catalog.extras(movie)
+    except RuntimeError:
+        extras = None
+    if extras and extras.get("backdrop") and not state.get("play"):
+        st.image(extras["backdrop"], width="stretch")
     if state.get("play"):
         show_trailer(movie)
     elif st.button("▶ Watch trailer", key="d_trailer", type="primary"):
@@ -301,8 +378,11 @@ def details(movie):
         score = f"★ {movie['rating']} ({source} rating)" if movie["rating"] else "Not yet rated"
         st.write(f"{movie['year'] or release_text(movie)} · {score}")
         st.write("**Genre:** " + (", ".join(movie["genres"]) or "Not listed"))
+        badges(movie)
         show_ratings(movie)
         st.write(movie["story"])
+        if extras is not None or catalog.live and movie["id"].startswith("t"):
+            show_cast(extras)
         liked = movie["id"] in state.liked
         with st.container(key="liked_button" if liked else "like_button"):
             st.button("♥ Liked" if liked else "♡ Like", on_click=toggle, args=("liked", movie), key="d_like")
@@ -310,6 +390,7 @@ def details(movie):
         if not upcoming:
             seen = movie["id"] in state.watched
             st.button("✓ Watched" if seen else "Mark as watched", on_click=toggle, args=("watched", movie), key="d_seen")
+        show_similar(movie)
         if st.button("Close", key="d_close"):
             close_detail()
             st.rerun()
@@ -363,6 +444,8 @@ try:
     omdb_key = st.secrets["OMDB_API_KEY"]
 except Exception:
     omdb_key = ""
+if database and catalog.live:
+    gems.maybe_refresh(database, secret, omdb_key)  # runs in the background at most once a day
 
 with sidebar_notes:
     if catalog.live:
@@ -384,7 +467,7 @@ if not catalog.live:
 if not state.storage_ok:
     st.warning("This browser is blocking local storage, so likes and reminders will be lost on reload.")
 if db_problem:
-    st.warning("Could not reach the database, so your saved movies are not shown. Refresh to try again.")
+    st.warning("The database is slow or not reachable right now, so your saved movies are not shown yet. The rest of the site works. Refresh in a minute.")
 state.rendered = snapshot()
 
 
@@ -431,8 +514,8 @@ def editor_items():
 
 
 def gem_items():
-    gems = store.hidden_gems(database)
-    return [g["movie"] for g in gems], {g["movie"]["id"]: short(g["note"] or "💎 Hidden Gem") for g in gems}
+    found = store.hidden_gems(database)
+    return [g["movie"] for g in found], {g["movie"]["id"]: short(g["note"] or "💎 Hidden Gem") for g in found}
 
 
 def vault_items(tab, pages=1):
@@ -492,9 +575,55 @@ def editors_page():
     listing("editors_all", *editor_items())
 
 
+def gem_line(gem):
+    """Spoiler-free facts for one gem: IMDb, director, country, language."""
+    movie, facts = gem["movie"], gem["movie"].get("gem") or {}
+    parts = []
+    if facts.get("imdb_rating"):
+        parts.append(f"IMDb {facts['imdb_rating']:g}" + (f" ({facts['imdb_votes']:,})" if facts.get("imdb_votes") else ""))
+    for value in (movie.get("director"), movie.get("country"), gems.language_name(movie.get("lang")) if movie.get("lang") else ""):
+        if value:
+            parts.append(value)
+    return short(" · ".join(parts) or gem["note"] or "💎 Hidden Gem", 150)
+
+
 def gems_page():
-    html('<div class="title">Hidden Gems</div><div class="sub">Well-loved films that fewer people have found.</div>')
-    listing("gems_all", *gem_items())
+    html('<div class="title">Hidden Gems</div><div class="sub">Well-loved films that fewer people have found. '
+         'Found automatically from real TMDB and IMDb figures.</div>')
+    found = store.hidden_gems(database)
+    if not found:
+        st.info(NOTHING_PUBLISHED)
+        return
+    languages = sorted({gems.language_name(g["movie"].get("lang")) for g in found if g["movie"].get("lang")})
+    genres = sorted({x for g in found for x in g["movie"]["genres"]})
+    query = st.text_input("Search title, director or country", key="gem_q", placeholder="Search Hidden Gems")
+    one, two, three, four = st.columns(4)
+    category = one.selectbox("Category", ["All"] + list(gems.CATEGORIES), key="gem_cat")
+    language = two.selectbox("Language", ["All"] + languages, key="gem_lang")
+    genre = three.selectbox("Genre", ["All"] + genres, key="gem_genre")
+    order = four.selectbox("Sort by", ["Best match", "IMDb rating", "Newest", "Oldest"], key="gem_sort")
+    shown = []
+    for g in found:
+        m, text = g["movie"], f"{g['movie']['title']} {g['movie'].get('director', '')} {g['movie'].get('country', '')}".lower()
+        if query.strip() and query.strip().lower() not in text:
+            continue
+        if category != "All" and category not in g["categories"]:
+            continue
+        if language != "All" and gems.language_name(m.get("lang")) != language:
+            continue
+        if genre != "All" and genre not in m["genres"]:
+            continue
+        shown.append(g)
+    rating = lambda g: (g["movie"].get("gem") or {}).get("imdb_rating") or 0
+    if order == "IMDb rating":
+        shown.sort(key=rating, reverse=True)
+    elif order in ("Newest", "Oldest"):
+        shown.sort(key=lambda g: g["movie"].get("year") or 0, reverse=order == "Newest")
+    st.caption(f"{len(shown)} film{'s' if len(shown) != 1 else ''}")
+    if not shown:
+        st.info("No Hidden Gems match. Try fewer filters.")
+        return
+    listing("gems_all", [g["movie"] for g in shown], {g["movie"]["id"]: gem_line(g) for g in shown})
 
 
 def collection_page():

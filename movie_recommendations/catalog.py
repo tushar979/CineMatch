@@ -124,8 +124,13 @@ GEMINI_MODELS = ["gemini-3.5-flash-lite", "gemini-flash-latest"]
 GEMINI_TIMEOUT = (5, 15)  # seconds to connect, seconds to wait for the reply
 
 
+_gemini_down_until = [0.0]
+
+
 def _gemini_titles(key, prompt):
     """Send a prompt to Gemini and return [{"title", "year"}]."""
+    if time.time() < _gemini_down_until[0]:  # it just failed, so do not make the visitor wait again
+        raise RuntimeError("Gemini is not responding right now")
     body = {"contents": [{"parts": [{"text": prompt}]}],
             "generationConfig": {"responseMimeType": "application/json"}}
     for model in GEMINI_MODELS:
@@ -136,10 +141,12 @@ def _gemini_titles(key, prompt):
                     headers={"x-goog-api-key": key}, json=body, timeout=GEMINI_TIMEOUT)
                 break
             except requests.ReadTimeout:  # already waited long enough, so do not try again
+                _gemini_down_until[0] = time.time() + 60
                 raise RuntimeError("Gemini took too long to reply") from None
             except requests.RequestException as error:
                 problem = type(error).__name__  # the name only, never the request details
                 if attempt:
+                    _gemini_down_until[0] = time.time() + 60
                     raise RuntimeError(f"could not connect to Gemini ({problem})") from None
                 time.sleep(1)
         if response.status_code not in (404, 503):  # model missing or busy: try the backup
@@ -269,6 +276,37 @@ class Catalog:
         with ThreadPoolExecutor(8) as pool:
             lists = list(pool.map(one, codes))
         return self._convert(_interleave(lists))
+
+    def extras(self, movie):
+        """Cast, crew and running time from TMDB: {"cast": [(name, character, photo)], "crew": {job: [names]}, "runtime"}."""
+        if not self.live or not movie["id"].startswith("t"):
+            return None
+        data = _get(self.key, f"/movie/{movie['id'][1:]}", append_to_response="credits")
+        credits = data.get("credits", {})
+        cast = [(p["name"], p.get("character") or "", IMAGE + "w185" + p["profile_path"] if p.get("profile_path") else None)
+                for p in sorted(credits.get("cast", []), key=lambda p: p.get("order", 999))]
+        wanted = {"Director": "Director", "Writer": "Writers", "Screenplay": "Screenplay", "Story": "Story", "Producer": "Producers",
+                  "Director of Photography": "Cinematography", "Editor": "Editing", "Original Music Composer": "Music",
+                  "Production Design": "Production design"}
+        crew = {}
+        for person in credits.get("crew", []):
+            label = wanted.get(person.get("job"))
+            if label and person["name"] not in crew.setdefault(label, []):
+                crew[label].append(person["name"])
+        return {"cast": cast, "crew": {k: v[:4] for k, v in crew.items()}, "runtime": data.get("runtime") or None,
+                "backdrop": IMAGE + "w780" + data["backdrop_path"] if data.get("backdrop_path") else None}
+
+    def similar(self, movie, limit=12):
+        """Films TMDB recommends for this one, then similar ones, without repeats or the film itself."""
+        if not self.live or not movie["id"].startswith("t"):
+            return []
+        found, seen = [], {int(movie["id"][1:])}
+        for kind in ("recommendations", "similar"):
+            for item in _get(self.key, f"/movie/{movie['id'][1:]}/{kind}").get("results", []):
+                if item["id"] not in seen and item.get("poster_path"):
+                    seen.add(item["id"])
+                    found.append(item)
+        return self._convert(found[:limit])
 
     def imdb_id(self, movie):
         """IMDb ID from TMDB's external IDs, or None."""

@@ -1,4 +1,5 @@
 """Saves users, their likes, watched movies and reminders in Supabase (tables are in schema.sql)."""
+import time
 from datetime import datetime, timedelta, timezone
 
 import requests
@@ -8,6 +9,8 @@ FLAGS = {"watched": "watched", "reminders": "reminder"}  # list name -> column i
 
 
 class Database:
+    _down_until = 0.0  # after a timeout, skip the database for a short while so the site stays quick
+
     def __init__(self, url, key):
         self.url = url.strip().rstrip("/").removesuffix("/rest/v1") + "/rest/v1/"
         self.headers = {"apikey": key}
@@ -16,11 +19,17 @@ class Database:
 
     def _call(self, method, table, params=None, rows=None, prefer=None):
         headers = {**self.headers, **({"Prefer": prefer} if prefer else {})}
+        if time.time() < Database._down_until:
+            raise RuntimeError("database unavailable")
         try:
             reply = requests.request(method, self.url + table, headers=headers, params=params,
                                      json=rows, timeout=(5, 10))
             reply.raise_for_status()
             return reply.json() if reply.content else []
+        except (requests.Timeout, requests.ConnectionError) as error:
+            Database._down_until = time.time() + 30
+            print(f"Database {method} {table} failed: {type(error).__name__} (pausing database calls for 30 seconds)")
+            raise RuntimeError("database unavailable") from None
         except (requests.RequestException, ValueError) as error:
             # Only the table and status code are logged, never the address or key.
             status = getattr(getattr(error, "response", None), "status_code", type(error).__name__)
@@ -168,6 +177,100 @@ class Database:
     def delete_pick(self, user_id, pick_id):
         self._admin(user_id)
         self._call("DELETE", "editors_choice", {"id": f"eq.{pick_id}"})
+
+    # ---- Hidden Gems and site settings ----
+    def setting_get(self, key):
+        rows = self._call("GET", "site_settings", {"key": f"eq.{key}", "select": "value"})
+        return rows[0]["value"] if rows else None
+
+    def setting_put(self, key, value):
+        self._call("POST", "site_settings", {"on_conflict": "key"},
+                   {"key": key, "value": value, "updated_at": datetime.now(timezone.utc).isoformat()},
+                   "resolution=merge-duplicates,return=minimal")
+
+    def admin_setting(self, user_id, key, value):
+        self._admin(user_id)
+        self.setting_put(key, value)
+
+    def gem_ids(self):
+        """App ids of every film already judged (any status), so a refresh does not repeat or undo admin choices."""
+        rows = self._call("GET", "hidden_gems", {"select": "movies(app_id)"})
+        return {r["movies"]["app_id"] for r in rows if r.get("movies")}
+
+    def gem_save(self, movie, categories, eligibility, description):
+        """Add a new automatic gem. An existing row (featured / excluded by an admin) is left alone."""
+        movie_id = self.ensure_movie(movie)
+        if self._call("GET", "hidden_gems", {"movie_id": f"eq.{movie_id}", "select": "movie_id"}):
+            return
+        self._call("POST", "hidden_gems", None, {"movie_id": movie_id, "categories": categories, "status": "auto",
+                   "eligibility": eligibility, "description": description, "is_published": True}, "return=minimal")
+
+    def gems_list(self, user_id):
+        self._admin(user_id)
+        return self._call("GET", "hidden_gems", {"select": "*,movies(app_id,title,details)", "order": "eligibility.desc"})
+
+    def gem_update(self, user_id, movie_id, **fields):
+        self._admin(user_id)
+        allowed = {k: v for k, v in fields.items() if k in ("status", "is_published", "description")}
+        if allowed.get("status", "auto") not in ("auto", "featured", "excluded"):
+            raise ValueError("Unknown status.")
+        if allowed:
+            self._call("PATCH", "hidden_gems", {"movie_id": f"eq.{movie_id}"},
+                       {**allowed, "updated_at": datetime.now(timezone.utc).isoformat()})
+
+    # ---- World Cinema / Indian Cinema collections: films the admin added or hid ----
+    def collection_list(self, user_id, name):
+        self._admin(user_id)
+        return self._call("GET", "collection_items", {"collection": f"eq.{name}", "select": "*,movies(app_id,title,details)",
+                                                      "order": "position.asc,id.asc"})
+
+    def collection_set(self, user_id, name, movie, action, position=0):
+        """Add a film to a collection, or hide one from its automatic list. Setting it again changes the action."""
+        self._admin(user_id)
+        if name not in ("World Cinema", "Indian Cinema") or action not in ("add", "hide"):
+            raise ValueError("Unknown collection or action.")
+        movie_id = self.ensure_movie(movie)
+        self._call("POST", "collection_items", {"on_conflict": "collection,movie_id"},
+                   {"collection": name, "movie_id": movie_id, "action": action, "position": int(position)},
+                   "resolution=merge-duplicates,return=minimal")
+
+    def collection_move(self, user_id, item_id, position):
+        self._admin(user_id)
+        self._call("PATCH", "collection_items", {"id": f"eq.{item_id}"}, {"position": int(position)})
+
+    def collection_remove(self, user_id, item_id):
+        """Remove an admin change (an added film leaves, a hidden film comes back). The movie itself is kept."""
+        self._admin(user_id)
+        self._call("DELETE", "collection_items", {"id": f"eq.{item_id}"})
+
+    # ---- admin statistics and the stored movie list ----
+    def stats(self, user_id):
+        self._admin(user_id)
+        users = self._call("GET", "users", {"select": "id,role"})
+        liked = self._call("GET", "user_favourites", {"select": "movies(title)"})
+        lists = self._call("GET", "user_watchlists", {"select": "watched,reminder"})
+        top = {}
+        for row in liked:
+            title = (row.get("movies") or {}).get("title")
+            if title:
+                top[title] = top.get(title, 0) + 1
+        gems = self._call("GET", "hidden_gems", {"select": "status"})
+        return {"users": len(users), "admins": sum(1 for u in users if u["role"] == "admin"), "likes": len(liked),
+                "watched": sum(1 for r in lists if r["watched"]), "reminders": sum(1 for r in lists if r["reminder"]),
+                "gems": {s: sum(1 for g in gems if g["status"] == s) for s in ("auto", "featured", "excluded")},
+                "picks": len(self._call("GET", "editors_choice", {"select": "id"})),
+                "top_liked": sorted(top.items(), key=lambda kv: -kv[1])[:10]}
+
+    def movies_list(self, user_id, query=""):
+        self._admin(user_id)
+        params = {"select": "id,app_id,title,release_year,is_published", "order": "id.desc", "limit": "100"}
+        if query.strip():
+            params["title"] = "ilike.*" + "".join(ch for ch in query.strip() if ch.isalnum() or ch == " ") + "*"
+        return self._call("GET", "movies", params)
+
+    def movie_publish(self, user_id, movie_id, published):
+        self._admin(user_id)
+        self._call("PATCH", "movies", {"id": f"eq.{movie_id}"}, {"is_published": bool(published)})
 
 
 def _in(values):
