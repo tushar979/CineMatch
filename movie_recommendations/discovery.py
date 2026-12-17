@@ -9,7 +9,7 @@ import streamlit as st
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 
-from catalog import INDUSTRIES, MIX, _ask_gemini_picks, _find_titles, _Incomplete, _request, weighted_rating
+from catalog import INDUSTRIES, MIX, _ask_ai_picks, _find_titles, _Incomplete, _request, weighted_rating
 from sample_data import ACTORS
 
 
@@ -308,8 +308,9 @@ def personal_picks(catalog, liked_movies, limit=30, report=lambda message: None)
             sources[m["id"]] += 1
 
     note = ""
-    if catalog.gemini_key:
-        report("Asking Gemini for ideas based on your likes...")
+    if catalog.xai_key or catalog.gemini_key:
+        report("Asking Grok for ideas based on your likes..."
+               if catalog.xai_key else "Asking Gemini for ideas based on your likes...")
         profile = []
         for info, (title, facts) in zip(infos, liked):
             profile.append(f"- {title} ({(info.get('release_date') or '')[:4]}). "
@@ -318,7 +319,11 @@ def personal_picks(catalog, liked_movies, limit=30, report=lambda message: None)
                            f"Genres: {', '.join(facts['genres']) or 'unknown'}. "
                            f"Story: {facts['story'][:200] or 'unknown'}")
         try:
-            ideas = _ask_gemini_picks(catalog.gemini_key, "\n".join(profile), catalog.industry)
+            ideas, fallback_error = _ask_ai_picks(
+                catalog.xai_key, catalog.gemini_key, "\n".join(profile), catalog.industry
+            )
+            if fallback_error:
+                report(f"Grok did not work ({fallback_error}); using Gemini instead.")
             try:
                 matches = _find_titles(catalog.key, tuple((i["title"], i["year"]) for i in ideas),
                                        INDUSTRIES.get(catalog.industry))
@@ -327,7 +332,9 @@ def personal_picks(catalog, liked_movies, limit=30, report=lambda message: None)
             add(matches)
             from_ai = {m["id"] for m in matches}
         except RuntimeError as error:
-            note = f"Gemini did not work ({error}). These picks use TMDB details only."
+            providers = ("Grok and Gemini" if catalog.xai_key and catalog.gemini_key
+                         else "Grok" if catalog.xai_key else "Gemini")
+            note = f"{providers} did not work ({error}). These picks use TMDB details only."
 
     report("Looking through related films on TMDB...")
     people = [(i, "crew") for i, _ in counts["directors"].most_common(3)]

@@ -1,0 +1,93 @@
+:root {
+  font-family: Inter, "Segoe UI", Arial, sans-serif;
+  color: #e8eaf0;
+  background: #0b0f1a;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  color-scheme: dark;
+
+  --lp-bg: #0b0f1a;
+  --lp-side: #0d1322;
+  --lp-card: #1b1f2c;
+  --lp-soft: #242a3a;
+  --lp-border: #262f4a;
+  --lp-text: #e8eaf0;
+  --lp-muted: #8e97b0;
+  --lp-accent: #3b76e0;
+  --lp-link: #6ea2f5;
+  --lp-on-accent: #fff;
+  --lp-selected: #1c2946;
+  --lp-hero: #111a33;
+  --lp-glow: rgb(40 80 200 / 42%);
+}
+
+:root[data-theme="light"] {
+  color: #15130f;
+  background: #f8f5f0;
+  color-scheme: light;
+
+  --lp-bg: #f8f5f0;
+  --lp-side: #f2eee6;
+  --lp-card: #fdfaf5;
+  --lp-soft: #efe9de;
+  --lp-border: #e4dccc;
+  --lp-text: #15130f;
+  --lp-muted: #5f5a50;
+  --lp-accent: #bfa453;
+  --lp-link: #85691c;
+  --lp-on-accent: #15130f;
+  --lp-selected: #f3ead0;
+  --lp-hero: #f4ecd9;
+  --lp-glow: rgb(0 0 0 / 20%);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html {
+  min-width: 320px;
+  min-height: 100%;
+  background: var(--lp-bg);
+  scroll-behavior: smooth;
+}
+
+body {
+  min-width: 320px;
+  min-height: 100vh;
+  margin: 0;
+  color: var(--lp-text);
+  background: var(--lp-bg);
+}
+
+button,
+input {
+  font: inherit;
+}
+
+button,
+a {
+  -webkit-tap-highlight-color: transparent;
+}
+
+button:focus-visible,
+a:focus-visible,
+input:focus-visible {
+  outline: 3px solid var(--lp-link);
+  outline-offset: 3px;
+}
+
+button:disabled {
+  cursor: not-allowed;
+}
+
+::selection {
+  color: var(--lp-on-accent);
+  background: var(--lp-accent);
+}
+
+#root {
+  min-height: 100vh;
+}

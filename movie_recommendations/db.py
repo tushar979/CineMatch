@@ -42,8 +42,13 @@ class Database:
 
     def sign_in(self, user_id, email, name):
         """Record the user and return their role. The role is never sent, so it cannot be changed from here."""
+        user = {"id": user_id}
+        if email:
+            user["email"] = email
+        if name:
+            user["name"] = name
         rows = self._call("POST", "users", params={"on_conflict": "id"},
-                          rows={"id": user_id, "email": email, "name": name},
+                          rows=user,
                           prefer="resolution=merge-duplicates,return=representation")
         return rows[0]["role"] if rows else "user"
 
@@ -105,21 +110,181 @@ class Database:
 
     # ---------- OMDb cache ----------
     def omdb_get(self, imdb_id):
-        since = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat()
+        now = datetime.now(timezone.utc).isoformat()
         try:
-            rows = self._call("GET", "omdb_cache", {"imdb_id": f"eq.{imdb_id}", "checked_at": f"gte.{since}", "select": "*"})
+            rows = self._call("GET", "omdb_cache", {
+                "imdb_id": f"eq.{imdb_id}",
+                "expires_at": f"gte.{now}",
+                "select": "*",
+            })
         except RuntimeError:
             return None
         return rows[0] if rows else None
 
-    def omdb_put(self, imdb_id, data):
+    def omdb_put(self, imdb_id, data, status="found", ttl_days=7):
         row = {k: data.get(k) for k in ("imdb_rating", "imdb_votes", "rotten_tomatoes", "metascore", "awards")}
+        expires = datetime.now(timezone.utc) + timedelta(days=ttl_days)
         try:
             self._call("POST", "omdb_cache", {"on_conflict": "imdb_id"},
-                       {**row, "imdb_id": imdb_id, "checked_at": datetime.now(timezone.utc).isoformat()},
+                       {**row, "imdb_id": imdb_id,
+                        "lookup_key": f"imdb:{imdb_id}",
+                        "rating_available": row.get("imdb_rating") is not None,
+                        "response_status": status,
+                        "checked_at": datetime.now(timezone.utc).isoformat(),
+                        "expires_at": expires.isoformat()},
                        "resolution=merge-duplicates,return=minimal")
         except RuntimeError:
             pass
+
+    # ---------- search cache and semantic search ----------
+    def search_cache_get(self, query_hash, industry, mode):
+        now = datetime.now(timezone.utc).isoformat()
+        try:
+            rows = self._call("GET", "search_cache", {
+                "query_hash": f"eq.{query_hash}",
+                "industry": f"eq.{industry}",
+                "search_mode": f"eq.{mode}",
+                "expires_at": f"gte.{now}",
+                "select": "result_json",
+            })
+            if rows:
+                return rows[0].get("result_json")
+        except RuntimeError:
+            return None
+        return None
+
+    def search_cache_put(self, query_hash, industry, mode, result, ttl_seconds=3600):
+        expires = datetime.now(timezone.utc) + timedelta(seconds=ttl_seconds)
+        try:
+            self._call("POST", "search_cache", {"on_conflict": "query_hash,industry,search_mode"},
+                       {"query_hash": query_hash, "industry": industry, "search_mode": mode,
+                        "result_json": result, "expires_at": expires.isoformat(),
+                        "updated_at": datetime.now(timezone.utc).isoformat()},
+                       "resolution=merge-duplicates,return=minimal")
+        except RuntimeError:
+            pass
+
+    def semantic_matches(self, embedding, limit=20):
+        try:
+            return self._call("POST", "rpc/match_movie_embeddings",
+                              rows={"p_query_embedding": embedding, "p_match_count": int(limit)})
+        except RuntimeError:
+            return []
+
+    def search_event(self, event):
+        try:
+            self._call("POST", "search_events", rows={"normalized_query_hash": event.get("query_hash"),
+                                                       "industry": event.get("industry"),
+                                                       "search_mode": event["mode"],
+                                                       "cache_hit": event.get("cache_hit", False),
+                                                       "success": event.get("success", True),
+                                                       "response_ms": max(0, int(event.get("response_ms", 0))),
+                                                       "result_count": max(0, int(event.get("result_count", 0))),
+                                                       "gemini_requests": max(0, int(event.get("gemini_requests", 0))),
+                                                       "tmdb_requests": max(0, int(event.get("tmdb_requests", 0))),
+                                                       "omdb_requests": max(0, int(event.get("omdb_requests", 0))),
+                                                       "failed_request_count": max(0, int(event.get("failed_requests", 0))),
+                                                       "error_code": event.get("error_code")})
+        except RuntimeError:
+            pass
+
+    def api_usage_event(self, provider, operation, response_ms, success=True,
+                        cache_hit=False, failed_count=0, error_code=None):
+        try:
+            self._call("POST", "api_usage_events", rows={
+                "provider": provider,
+                "operation": operation,
+                "response_ms": max(0, int(response_ms)),
+                "success": success,
+                "cache_hit": cache_hit,
+                "failed_count": max(0, int(failed_count)),
+                "error_code": error_code,
+            })
+        except RuntimeError:
+            pass
+
+    def claim_movie_index_job(self, owner, lease_seconds=300):
+        try:
+            return self._call("POST", "rpc/claim_movie_index_job",
+                              rows={"p_lease_owner": owner,
+                                    "p_lease_seconds": int(lease_seconds)})
+        except RuntimeError:
+            return []
+
+    def finish_movie_index_job(self, movie_id, status, error=None, embedding=None,
+                               embedding_model=None, embedding_hash=None):
+        if status not in ("indexed", "failed"):
+            raise ValueError("Unknown index status")
+        fields = {
+            "status": status,
+            "lease_owner": None,
+            "lease_until": None,
+            "last_error": error,
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }
+        self._call("PATCH", "movie_index_queue",
+                   {"movie_id": f"eq.{movie_id}"}, fields)
+        if embedding is not None:
+            self._call("PATCH", "movies", {"id": f"eq.{movie_id}"}, {
+                "embedding": embedding,
+                "embedding_model": embedding_model,
+                "embedding_dimension": len(embedding),
+                "embedding_content_hash": embedding_hash,
+                "embedding_updated_at": datetime.now(timezone.utc).isoformat(),
+            })
+
+    def enqueue_movies_for_indexing(self, limit=500):
+        movies = self._call("GET", "movies", {
+            "select": "id,details",
+            "is_published": "eq.true",
+            "limit": str(limit),
+        })
+        if not movies:
+            return 0
+        priority = {row["id"]: (100, "remaining_catalogue") for row in movies}
+        popular = sorted(
+            movies,
+            key=lambda row: (
+                ((row.get("details") or {}).get("rating") or 0)
+                + ((row.get("details") or {}).get("popularity") or 0) / 100
+            ),
+            reverse=True,
+        )[:50]
+        for row in popular:
+            priority[row["id"]] = (20, "popular")
+        try:
+            editors = self._call("GET", "editors_choice", {
+                "select": "movie_id",
+                "is_published": "eq.true",
+            })
+            for row in editors:
+                priority[row["movie_id"]] = (10, "editors_choice")
+            gems = self._call("GET", "hidden_gems", {
+                "select": "movie_id",
+                "is_published": "eq.true",
+                "status": "neq.excluded",
+            })
+            for row in gems:
+                priority[row["movie_id"]] = (30, "hidden_gem")
+            collections = self._call("GET", "collection_items", {
+                "select": "movie_id",
+                "action": "eq.add",
+            })
+            for row in collections:
+                priority[row["movie_id"]] = (40, "cinematic_vault")
+        except RuntimeError:
+            pass
+        rows = [{
+            "movie_id": movie_id,
+            "source": source,
+            "priority": movie_priority,
+            "status": "pending",
+        } for movie_id, (movie_priority, source) in priority.items()]
+        self._call("POST", "movie_index_queue",
+                   {"on_conflict": "movie_id"},
+                   rows,
+                   "resolution=ignore-duplicates,return=minimal")
+        return len(rows)
 
     # ---------- administrator actions. Each one re-checks the role in the database. ----------
     def is_admin(self, user_id):
@@ -255,10 +420,50 @@ class Database:
             if title:
                 top[title] = top.get(title, 0) + 1
         gems = self._call("GET", "hidden_gems", {"select": "status"})
+        movies = self._call("GET", "movies", {
+            "select": "id,embedding_model",
+            "limit": "10000",
+        })
+        search_events = self._call("GET", "search_events", {
+            "select": "response_ms,cache_hit,success,failed_request_count,gemini_requests,tmdb_requests,omdb_requests",
+            "order": "created_at.desc",
+            "limit": "1000",
+        })
+        api_events = self._call("GET", "api_usage_events", {
+            "select": "provider,success,cache_hit,failed_count",
+            "order": "created_at.desc",
+            "limit": "1000",
+        })
+        jobs = self._call("GET", "background_jobs", {"select": "status"})
+        index_queue = self._call("GET", "movie_index_queue", {"select": "status"})
+        cache_hits = sum(1 for event in search_events if event.get("cache_hit"))
+        search_count = len(search_events)
+        response_times = sorted(event["response_ms"] for event in search_events if event.get("response_ms") is not None)
+        median_ms = response_times[len(response_times) // 2] if response_times else 0
+        average_ms = round(sum(response_times) / len(response_times), 1) if response_times else 0
+        api_usage = {}
+        for provider in ("gemini", "tmdb", "omdb", "supabase"):
+            rows = [event for event in api_events if event.get("provider") == provider]
+            api_usage[provider] = {
+                "requests": len(rows),
+                "failed": sum(int(event.get("failed_count") or 0) for event in rows),
+                "cache_hits": sum(1 for event in rows if event.get("cache_hit")),
+            }
         return {"users": len(users), "admins": sum(1 for u in users if u["role"] == "admin"), "likes": len(liked),
                 "watched": sum(1 for r in lists if r["watched"]), "reminders": sum(1 for r in lists if r["reminder"]),
                 "gems": {s: sum(1 for g in gems if g["status"] == s) for s in ("auto", "featured", "excluded")},
                 "picks": len(self._call("GET", "editors_choice", {"select": "id"})),
+                "indexed_movies": sum(1 for movie in movies if movie.get("embedding_model") == "gemini-embedding-001"),
+                "pending_jobs": sum(1 for job in jobs if job["status"] in ("queued", "running")),
+                "failed_jobs": sum(1 for job in jobs if job["status"] == "failed"),
+                "index_pending": sum(1 for row in index_queue if row["status"] in ("pending", "running")),
+                "index_failed": sum(1 for row in index_queue if row["status"] == "failed"),
+                "search_count": search_count,
+                "search_average_ms": average_ms,
+                "search_median_ms": median_ms,
+                "search_cache_hit_rate": round(cache_hits * 100 / search_count, 1) if search_count else 0,
+                "search_failed_requests": sum(int(event.get("failed_request_count") or 0) for event in search_events),
+                "api_usage": api_usage,
                 "top_liked": sorted(top.items(), key=lambda kv: -kv[1])[:10]}
 
     def movies_list(self, user_id, query=""):

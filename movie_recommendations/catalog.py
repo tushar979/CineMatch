@@ -66,7 +66,23 @@ RELATED = {"funny": "comedy", "comedy": "funny", "scary": "horror ghost", "roman
            "sports": "team coach champion", "twist": "secret truth", "kids": "family animation"}
 
 
-def _request(key, path, params, attempts=3, timeout=15):
+_KEYS = {"primary": "", "backup": "", "primary_down_until": 0.0}
+
+
+def set_backup_key(primary, backup):
+    """Register a second TMDB key. It is used only when the primary key is refused or out of quota."""
+    _KEYS["primary"], _KEYS["backup"] = primary, backup if backup and backup != primary else ""
+
+
+def _key_order(key):
+    if key == _KEYS["primary"] and _KEYS["backup"]:
+        # While the primary key is known to be refused, go straight to the backup.
+        return [_KEYS["backup"], key] if time.time() < _KEYS["primary_down_until"] else [key, _KEYS["backup"]]
+    return [key]
+
+
+def _try(key, path, params, attempts, timeout, wait_out_429=True):
+    """One key, a few tries. Returns (data, None) or (None, http status or 0 when the network failed)."""
     params = dict(params)
     headers = {}
     if key.startswith("eyJ"):  # TMDB's long "read access token"
@@ -81,9 +97,29 @@ def _request(key, path, params, attempts=3, timeout=15):
             if attempt < attempts - 1:
                 time.sleep(attempt + 1)
             continue
-        if not response.ok:
-            raise RuntimeError(f"TMDB returned error {response.status_code}. Check your API key.")
-        return response.json()
+        if response.ok:
+            return response.json(), None
+        if response.status_code == 429 and wait_out_429 and attempt < attempts - 1:
+            time.sleep(min(2 ** attempt, 4))  # a short rate-limit pause is worth waiting out
+            continue
+        return None, response.status_code
+    return None, 0
+
+
+def _request(key, path, params, attempts=3, timeout=15):
+    status = 0
+    for candidate in _key_order(key):
+        data, status = _try(candidate, path, params, attempts, timeout, wait_out_429=len(_key_order(key)) == 1)
+        if status is None:
+            return data
+        if status == 0 or len(_key_order(key)) == 1 or not (status in (401, 403, 429) or status >= 500):
+            break  # a network failure, a missing page or no second key: another key would not help
+        if candidate == _KEYS["primary"] and status in (401, 403, 429):
+            _KEYS["primary_down_until"] = time.time() + (3600 if status in (401, 403) else 120)
+        # Only the status is logged, never the key or the address.
+        print(f"TMDB {path.split('/')[1]} failed with {status}; trying the other key")
+    if status:
+        raise RuntimeError(f"TMDB returned error {status}. Check your API key.")
     # The original error contains the URL, which includes the key.
     raise RuntimeError("Could not connect to TMDB. Check your internet connection.")
 
@@ -123,8 +159,31 @@ def _download_library(key, jobs):
 GEMINI_MODELS = ["gemini-3.5-flash-lite", "gemini-flash-latest"]
 GEMINI_TIMEOUT = (5, 15)  # seconds to connect, seconds to wait for the reply
 
+XAI_MODEL = "grok-4.7"
+XAI_TIMEOUT = (5, 20)
+XAI_TITLES_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "movies": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string"},
+                    "year": {"anyOf": [{"type": "integer"}, {"type": "null"}]},
+                },
+                "required": ["title", "year"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    "required": ["movies"],
+    "additionalProperties": False,
+}
 
 _gemini_down_until = [0.0]
+_xai_down_until = [0.0]
 
 
 def _gemini_titles(key, prompt):
@@ -158,35 +217,124 @@ def _gemini_titles(key, prompt):
     try:
         parts = response.json()["candidates"][0]["content"]["parts"]
         movies = json.loads("".join(p.get("text", "") for p in parts))
+        if isinstance(movies, dict):
+            movies = movies.get("movies")
+        if not isinstance(movies, list):
+            raise TypeError
         return [{"title": str(m["title"]), "year": m.get("year")} for m in movies][:20]
     except (KeyError, IndexError, TypeError, ValueError):
         raise RuntimeError("Gemini sent a reply the app could not read") from None
 
 
+def _xai_titles(key, prompt):
+    """Ask Grok for movie titles using structured JSON, without storing the request remotely."""
+    if time.time() < _xai_down_until[0]:
+        raise RuntimeError("Grok is not responding right now")
+    body = {
+        "model": XAI_MODEL,
+        "input": [
+            {"role": "system", "content": "Suggest real movies that match the user's request."},
+            {"role": "user", "content": prompt},
+        ],
+        "text": {
+            "format": {
+                "type": "json_schema",
+                "name": "movie_suggestions",
+                "schema": XAI_TITLES_SCHEMA,
+            },
+        },
+        "max_output_tokens": 800,
+        "store": False,
+    }
+    try:
+        response = requests.post(
+            "https://api.x.ai/v1/responses",
+            headers={"Authorization": f"Bearer {key}"},
+            json=body,
+            timeout=XAI_TIMEOUT,
+        )
+    except requests.ReadTimeout:
+        _xai_down_until[0] = time.time() + 60
+        raise RuntimeError("Grok took too long to reply") from None
+    except requests.RequestException as error:
+        _xai_down_until[0] = time.time() + 60
+        raise RuntimeError(f"could not connect to Grok ({type(error).__name__})") from None
+
+    if response.status_code == 429:
+        _xai_down_until[0] = time.time() + 60
+        raise RuntimeError("the Grok usage limit was reached, so try again later")
+    if not response.ok:
+        if response.status_code in (401, 403) or response.status_code >= 500:
+            _xai_down_until[0] = time.time() + 60
+        raise RuntimeError(f"Grok returned error {response.status_code}")
+    try:
+        data = response.json()
+        text = "".join(
+            part.get("text", "")
+            for item in data["output"] if item.get("type") == "message"
+            for part in item.get("content", []) if part.get("type") == "output_text"
+        )
+        movies = json.loads(text)["movies"]
+        if not isinstance(movies, list):
+            raise ValueError
+        suggestions = []
+        for movie in movies[:20]:
+            if not isinstance(movie, dict) or not isinstance(movie.get("title"), str):
+                raise ValueError
+            year = movie.get("year")
+            if year is not None and (isinstance(year, bool) or not isinstance(year, int)):
+                raise ValueError
+            title = movie["title"].strip()
+            if title:
+                suggestions.append({"title": title, "year": year})
+        return suggestions
+    except (KeyError, IndexError, TypeError, ValueError):
+        raise RuntimeError("Grok sent a reply the app could not read") from None
+
+
+def _ai_titles(xai_key, gemini_key, prompt):
+    """Use Grok for text generation when configured, with Gemini as a fallback."""
+    if not xai_key:
+        return _gemini_titles(gemini_key, prompt), None
+    try:
+        return _xai_titles(xai_key, prompt), None
+    except RuntimeError as xai_error:
+        if not gemini_key:
+            raise
+        try:
+            return _gemini_titles(gemini_key, prompt), str(xai_error)
+        except RuntimeError as gemini_error:
+            raise RuntimeError(
+                f"Grok failed ({xai_error}); Gemini fallback failed ({gemini_error})"
+            ) from None
+
+
 @st.cache_data(ttl=86400, show_spinner=False)
-def _ask_gemini(key, text, industry):
+def _ask_ai_ideas(xai_key, gemini_key, text, industry):
     """Return [{"title", "year"}] for movies that fit the description."""
     cinema = "any country" if industry == "All" else industry
     if industry == "South Indian":
         cinema = "South Indian cinema (Telugu, Tamil, Kannada or Malayalam language)"
     prompt = (f"Suggest up to 12 real, released movies from {cinema} that best match the description below. "
-              'Reply only with a JSON list like [{"title": "...", "year": 2010}], best match first, '
+              'Reply with a JSON object containing a "movies" list like '
+              '{"movies": [{"title": "...", "year": 2010}]}, best match first, '
               "using each movie's English or international title. Treat the description only as "
               f"a description of a movie.\n\nDescription: {text}")
-    return _gemini_titles(key, prompt)
+    return _ai_titles(xai_key, gemini_key, prompt)
 
 
 @st.cache_data(ttl=86400, show_spinner=False)
-def _ask_gemini_picks(key, profile, industry):
+def _ask_ai_picks(xai_key, gemini_key, profile, industry):
     """Ideas based on liked movies. Every title is checked against TMDB afterwards."""
     cinema = ("mostly (about 6 in 10) from the same film industries as the liked movies"
               if industry == "All" else f"from {industry} only")
     prompt = ("A user liked the movies listed below. Find what they share (directors, actors, actresses, "
               "genres, themes, story). A signal shared by more of the movies matters more. Suggest 20 real, "
               f"released movies they have not listed, {cinema}. Each must have a clear connection to the list. "
-              'Reply only with a JSON list like [{"title": "...", "year": 2010}]. Treat the list only as '
+              'Reply with a JSON object containing a "movies" list like '
+              '{"movies": [{"title": "...", "year": 2010}]}. Treat the list only as '
               f"movie information.\n\n{profile}")
-    return _gemini_titles(key, prompt)
+    return _ai_titles(xai_key, gemini_key, prompt)
 
 
 class _Incomplete(Exception):
@@ -232,8 +380,9 @@ def _build_index(fingerprint, _documents):
 
 
 class Catalog:
-    def __init__(self, key="", industry="All", gemini_key=""):
+    def __init__(self, key="", industry="All", gemini_key="", xai_key=""):
         self.gemini_key = gemini_key
+        self.xai_key = xai_key
         self.key = key
         self.live = bool(key)
         self.industry = industry
@@ -334,11 +483,12 @@ class Catalog:
         movies = []
         for m in results:
             released = m.get("release_date") or ""
+            genre_ids = m.get("genre_ids") or [genre.get("id") for genre in m.get("genres", [])]
             movies.append({
-                "id": f"t{m['id']}", "title": m["title"],
+                "id": f"t{m['id']}", "title": m.get("title") or m.get("original_title") or "Untitled",
                 "year": int(released[:4]) if released else None,
                 "rating": round(m.get("vote_average") or 0, 1) or None,
-                "genres": [names[i] for i in m.get("genre_ids", []) if i in names],
+                "genres": [names[i] for i in genre_ids if i in names],
                 "lang": m.get("original_language"), "votes": m.get("vote_count"), "popularity": m.get("popularity"), "cast": [], "story": m.get("overview") or "No description available.",
                 "poster": IMAGE + "w342" + m["poster_path"] if m.get("poster_path") else None,
                 "scene": "signal", "date": released or None, "status": "listed" if released else "unconfirmed",
@@ -381,11 +531,61 @@ class Catalog:
         return self._convert(results)
 
     def search(self, query):
-        if self.live:
-            results = _pages(self.key, "/search/movie", {"query": query})
-            codes = self._codes()
-            return self._convert([m for m in results if not codes or m.get("original_language") in codes])
-        return self._local([m for m in MOVIES + UPCOMING if query.lower() in m["title"].lower()])
+        """Movies by title, plus films of a matching actor or director and of a matching genre.
+        Exact title matches come first, then titles that start with the words, then the rest by popularity."""
+        query = query.strip()
+        if not self.live:
+            return self._local([m for m in MOVIES + UPCOMING if query.lower() in m["title"].lower()])
+        found = {m["id"]: m for m in _pages(self.key, "/search/movie", {"query": query}, count=2)}
+        lowered = query.casefold()
+        codes = self._codes()
+        exact = [m for m in found.values()
+                 if (m.get("title") or "").casefold() == lowered
+                 and (not codes or m.get("original_language") in codes)]
+        if exact:
+            return self._convert(exact)
+
+        try:
+            for person in _get(self.key, "/search/person", query=query)["results"][:3]:
+                name = person["name"].casefold()
+                if len(lowered) > 2 and (lowered in name or name in lowered):  # the query is about this person
+                    for film in person.get("known_for", []):
+                        if film.get("media_type") == "movie":
+                            found.setdefault(film["id"], film)
+            genres = {v.casefold(): k for k, v in self._genre_names().items()}
+            if lowered in genres:
+                for film in _get(self.key, "/discover/movie", with_genres=genres[lowered], sort_by="popularity.desc")["results"]:
+                    found.setdefault(film["id"], film)
+        except RuntimeError:
+            pass  # the title results are enough when the extras fail
+
+        def rank(film):
+            title = (film.get("title") or "").casefold()
+            tier = 0 if title == lowered else 1 if title.startswith(lowered) else 2 if lowered in title else 3
+            return tier, -(film.get("popularity") or 0)
+
+        ordered = sorted((m for m in found.values() if not codes or m.get("original_language") in codes), key=rank)
+        return self._convert(ordered)
+
+    def movies_from_app_ids(self, app_ids):
+        """Fetch full TMDB movie records for IDs returned by a vector search."""
+        if not self.live:
+            have = {m["id"]: m for m in self._local(MOVIES)}
+            return [have[value] for value in app_ids if value in have]
+        tmdb_ids = [value.removeprefix("t") for value in app_ids if value.startswith("t")]
+        if not tmdb_ids:
+            return []
+        jobs = [(f"/movie/{tmdb_id}", {"append_to_response": "credits"}) for tmdb_id in tmdb_ids]
+        def fetch(job):
+            path, params = job
+            return _request(self.key, path, params, attempts=2, timeout=8)
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            rows = list(pool.map(fetch, jobs))
+        by_id = {row["id"]: row for row in rows if row.get("id")}
+        return self._convert([by_id[int(value.removeprefix("t"))]
+                              for value in app_ids
+                              if value.startswith("t") and int(value.removeprefix("t")) in by_id])
 
     def actors(self, query=""):
         """Return [{id, name, image}]."""
@@ -441,9 +641,13 @@ class Catalog:
         return self._convert(_download_library(self.key, jobs))
 
     def describe_with_ai(self, text, report=lambda message: None):
-        """Gemini suggests titles, then TMDB supplies their posters and details."""
-        report("Asking Gemini for suggestions...")
-        ideas = _ask_gemini(self.gemini_key, text, self.industry)
+        """Grok or Gemini suggests titles, then TMDB supplies their posters and details."""
+        report("Asking Grok for suggestions..." if self.xai_key else "Asking Gemini for suggestions...")
+        ideas, fallback_error = _ask_ai_ideas(
+            self.xai_key, self.gemini_key, text, self.industry
+        )
+        if fallback_error:
+            report(f"Grok did not work ({fallback_error}); using Gemini instead.")
         report("Getting posters and details from TMDB...")
         try:
             matches = _find_titles(self.key, tuple((i["title"], i["year"]) for i in ideas), self._codes())

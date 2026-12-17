@@ -25,15 +25,19 @@ def parse(data):
             "metascore": _number(data.get("Metascore"), int), "awards": None if awards in (None, "N/A") else awards}
 
 
-@st.cache_data(ttl=86400, show_spinner=False)
-def _fetch(key, params):
-    try:
-        reply = requests.get(URL, params={"apikey": key, **dict(params)}, timeout=(5, 10))
-        reply.raise_for_status()
-        data = reply.json()
-    except (requests.RequestException, ValueError) as error:
-        # The address contains the key, so only the kind of error is reported.
-        raise RuntimeError(f"OMDb could not be reached ({type(error).__name__}).") from None
+def _call(key, params, attempts=2, timeout=(10, 25)):
+    """One OMDb request. Returns the answer, None when the film is unknown, or raises RuntimeError without leaking the key."""
+    for attempt in range(attempts):  # a slow connection often works on the second try
+        try:
+            reply = requests.get(URL, params={"apikey": key, **dict(params)}, timeout=timeout)
+            reply.raise_for_status()
+            data = reply.json()
+            break
+        except (requests.RequestException, ValueError) as error:
+            if attempt < attempts - 1 and isinstance(error, (requests.Timeout, requests.ConnectionError)):
+                continue
+            # The address contains the key, so only the kind of error is reported.
+            raise RuntimeError(f"OMDb could not be reached ({type(error).__name__}). Close the movie and open it again to retry.") from None
     if data.get("Response") == "False":
         if "limit" in str(data.get("Error", "")).lower():
             raise RuntimeError("OMDb's daily request limit has been reached. Try again tomorrow.")
@@ -43,36 +47,60 @@ def _fetch(key, params):
     return data
 
 
+@st.cache_data(ttl=86400, show_spinner=False)
+def _fetch(key, params):
+    return _call(key, params)
+
+
 def _same_title(a, b):
     clean = lambda t: re.sub(r"[^a-z0-9]", "", str(t).lower())
     return clean(a) == clean(b)
 
 
-def lookup(key, imdb_id=None, title=None, year=None):
+def lookup(key, imdb_id=None, title=None, year=None, fetch=None):
     """Find a film by IMDb ID. Without one, accept a title match only if the year and type also agree."""
+    fetch = fetch or _fetch
     if imdb_id:
-        data = _fetch(key, (("i", imdb_id),))
+        data = fetch(key, (("i", imdb_id),))
         return parse(data) if data else None
     if not (title and year):
         return None
-    data = _fetch(key, (("t", title), ("y", str(year)), ("type", "movie")))
+    data = fetch(key, (("t", title), ("y", str(year)), ("type", "movie")))
     if data and _same_title(data.get("Title"), title) and str(data.get("Year", ""))[:4] == str(year):
         return parse(data)
     return None
 
 
 def for_movie(catalog, db, key, movie):
-    """OMDb figures for a TMDB movie, kept in Supabase for 30 days, or None when unavailable."""
+    """OMDb figures for a TMDB movie with a database TTL cache."""
     if not key or not catalog.live or not movie["id"].startswith("t"):
         return None
     imdb_id = catalog.imdb_id(movie)
-    if imdb_id and db:
+    if db and imdb_id:
         cached = db.omdb_get(imdb_id)
         if cached:
-            return cached
-    found = lookup(key, imdb_id, movie["title"], movie.get("year"))
-    if found and imdb_id and db:
-        db.omdb_put(imdb_id, found)
+            return {
+                "imdb_id": cached.get("imdb_id"),
+                "imdb_rating": float(cached["imdb_rating"]) if cached.get("imdb_rating") is not None else None,
+                "imdb_votes": cached.get("imdb_votes"),
+                "rotten_tomatoes": cached.get("rotten_tomatoes"),
+                "metascore": cached.get("metascore"),
+                "awards": cached.get("awards"),
+            }
+    try:
+        found = lookup(key, imdb_id, movie["title"], movie.get("year"))
+    except RuntimeError as error:
+        if db and imdb_id:
+            status = "rate_limited" if "limit" in str(error).lower() else "error"
+            db.omdb_put(imdb_id, {}, status=status, ttl_days=1)
+        raise
+    if db and imdb_id:
+        db.omdb_put(
+            imdb_id,
+            found or {},
+            status="found" if found and found.get("imdb_rating") is not None else "missing",
+            ttl_days=7,
+        )
     return found
 
 

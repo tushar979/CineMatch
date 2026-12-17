@@ -1,3 +1,25 @@
 .streamlit/secrets.toml
 __pycache__/
 *.py[cod]
+.env
+.env.*
+!.env.example
+
+# Python environments
+.venv/
+venv/
+env/
+__pypackages__/
+
+# Python packaging and tool caches
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.tox/
+.nox/
+.coverage
+.coverage.*
+htmlcov/
+.cache/
+.streamlit/cache/

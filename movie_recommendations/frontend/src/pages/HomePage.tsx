@@ -1,0 +1,176 @@
+import { useEffect, useMemo, useState, type FormEvent } from 'react'
+import { Link } from 'react-router-dom'
+import { useAppData } from '../api-context'
+import BrandMark from '../components/BrandMark'
+import MovieGrid from '../components/MovieGrid'
+import { SectionSkeleton } from '../components/Skeletons'
+import type { Movie, MovieItem } from '../types'
+
+const sections = [
+  { title: 'Trending Movies', section: 'trending', to: '/trending', eager: true },
+  { title: 'Movies for You', section: 'for-you', to: '/for-you' },
+  { title: 'Upcoming Movies', section: 'upcoming', to: '/upcoming', upcoming: true },
+  { title: "Editor's Choice", section: 'editors-choice', to: '/editors-choice' },
+  { title: 'Hidden Gems', section: 'hidden-gems', to: '/hidden-gems' },
+  { title: 'The Cinematic Vault Collections', section: 'collection', to: '/collection' },
+]
+
+function HomeSection({
+  title,
+  section,
+  to,
+  eager = false,
+  upcoming = false,
+  collection,
+  onCollectionChange,
+}: {
+  title: string
+  section: string
+  to: string
+  eager?: boolean
+  upcoming?: boolean
+  collection: string
+  onCollectionChange: (value: string) => void
+}) {
+  const { request, industry, library, openMovie } = useAppData()
+  const [visible, setVisible] = useState(eager)
+  const [items, setItems] = useState<MovieItem[]>([])
+  const [error, setError] = useState('')
+  const [loading, setLoading] = useState(false)
+  const savedSignature = section === 'for-you'
+    ? `${Object.keys(library.liked).sort().join(',')}|${Object.keys(library.watched).sort().join(',')}`
+    : ''
+  const recommendationLibrary = useMemo(
+    () => section === 'for-you' ? { liked: library.liked, watched: library.watched } : null,
+    [library.liked, library.watched, section],
+  )
+
+  useEffect(() => {
+    if (visible) return
+    const node = document.getElementById(`home-${section}`)
+    if (!node) return
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) {
+        setVisible(true)
+        observer.disconnect()
+      }
+    }, { rootMargin: '500px 0px' })
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [section, visible])
+
+  useEffect(() => {
+    if (!visible) return
+    let active = true
+    setLoading(true)
+    setError('')
+    const query = new URLSearchParams({ industry, limit: '30', collection })
+    const requestData = section === 'for-you'
+      ? request<{ items: MovieItem[]; note?: string }>('/api/recommendations', {
+          method: 'POST',
+          body: JSON.stringify({ industry, ...recommendationLibrary, limit: 30 }),
+        })
+      : request<{ items: MovieItem[] }>(`/api/home/${section}?${query}`)
+    requestData
+      .then((result) => { if (active) setItems(result.items || []) })
+      .catch((reason: unknown) => { if (active) setError(reason instanceof Error ? reason.message : 'This section could not be loaded.') })
+      .finally(() => { if (active) setLoading(false) })
+    return () => { active = false }
+  }, [collection, industry, recommendationLibrary, request, savedSignature, section, visible])
+
+  return (
+    <section className="home-section" id={`home-${section}`} aria-label={title}>
+      <div className="section-heading">
+        <h2>{title}</h2>
+        {section === 'collection' && (
+          <label className="collection-select-label">
+            <span className="sr-only">Choose collection</span>
+            <select value={collection} onChange={(event) => onCollectionChange(event.target.value)}>
+              <option>World Cinema</option>
+              <option>Indian Cinema</option>
+            </select>
+          </label>
+        )}
+        <Link className="view-all-link" to={to}>View all <span aria-hidden="true">→</span></Link>
+      </div>
+      {error ? <p className="error-message">{error}</p>
+        : loading && !items.length ? <SectionSkeleton title={title} to={to} />
+          : <MovieGrid items={items} onOpen={openMovie} upcoming={upcoming} carousel />}
+    </section>
+  )
+}
+
+export default function HomePage() {
+  const { request, industry, openMovie } = useAppData()
+  const [query, setQuery] = useState('')
+  const [results, setResults] = useState<Movie[]>([])
+  const [searchError, setSearchError] = useState('')
+  const [searching, setSearching] = useState(false)
+  const [collection, setCollection] = useState('World Cinema')
+
+  async function submitSearch(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!query.trim()) {
+      setResults([])
+      setSearchError('Enter a movie title to search.')
+      return
+    }
+    setSearching(true)
+    setSearchError('')
+    try {
+      const params = new URLSearchParams({ q: query.trim(), industry })
+      const response = await request<{ items: Movie[] }>(`/api/search/title?${params}`)
+      setResults(response.items || [])
+    } catch (reason) {
+      setSearchError(reason instanceof Error ? reason.message : 'Title search is unavailable.')
+      setResults([])
+    } finally {
+      setSearching(false)
+    }
+  }
+
+  return (
+    <>
+      <section className="home-hero">
+        <BrandMark />
+        <p className="eyebrow">A WORLD OF STORIES</p>
+        <h1>Find your next <span>favourite film</span></h1>
+        <p className="hero-subtitle">Search by title, or explore by actor, story or mood.</p>
+        <form className="hero-search" onSubmit={submitSearch}>
+          <span className="search-icon" aria-hidden="true">⌕</span>
+          <input
+            aria-label="Search movies"
+            type="search"
+            placeholder="Type a movie title"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+          />
+          <button type="submit" disabled={searching}>{searching ? 'Searching…' : 'Search'}</button>
+        </form>
+        {searchError && <p className="error-message" role="alert">{searchError}</p>}
+        {!searching && query.trim() && !searchError && results.length === 0 && <p className="muted-copy">No title matches that search.</p>}
+        {results.length > 0 && (
+          <div className="home-search-results">
+            <div className="section-heading"><h2>Search results</h2></div>
+            <MovieGrid items={results.map((movie) => ({ movie }))} onOpen={openMovie} />
+          </div>
+        )}
+        <div className="hero-actions">
+          <Link to="/by-actor">☆ <span>Explore by actor</span></Link>
+          <Link to="/by-description">⌕ <span>Find by description</span></Link>
+        </div>
+      </section>
+
+      <div className="home-sections">
+        {sections.map((section) => (
+          <HomeSection
+            key={section.section}
+            {...section}
+            collection={collection}
+            onCollectionChange={setCollection}
+          />
+        ))}
+      </div>
+    </>
+  )
+}
