@@ -57,6 +57,23 @@
   flex: 1;
   flex-direction: column;
   gap: 5px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-color: var(--lp-border) transparent;
+  scrollbar-width: thin;
+}
+
+.sidebar-nav > * {
+  flex-shrink: 0;
+}
+
+.sidebar-nav::-webkit-scrollbar {
+  width: 6px;
+}
+
+.sidebar-nav::-webkit-scrollbar-thumb {
+  border-radius: 6px;
+  background: var(--lp-border);
 }
 
 .nav-group-label {
