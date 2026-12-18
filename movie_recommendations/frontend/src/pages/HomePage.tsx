@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { Link } from 'react-router-dom'
 import { useAppData } from '../api-context'
 import BrandMark from '../components/BrandMark'
+import Icon from '../components/Icon'
 import MovieGrid from '../components/MovieGrid'
 import { SectionSkeleton } from '../components/Skeletons'
 import type { Movie, MovieItem } from '../types'
@@ -91,11 +92,17 @@ function HomeSection({
             </select>
           </label>
         )}
-        <Link className="view-all-link" to={to}>View all <span aria-hidden="true">→</span></Link>
+        <Link className="view-all-link" to={to}>View all <Icon name="arrow-right" size={18} /></Link>
       </div>
-      {error ? <p className="error-message">{error}</p>
+      {error ? <p className="error-message" role="alert">{error}</p>
         : loading && !items.length ? <SectionSkeleton title={title} to={to} />
-          : <MovieGrid items={items} onOpen={openMovie} upcoming={upcoming} carousel />}
+          : <MovieGrid
+              items={items}
+              onOpen={openMovie}
+              upcoming={upcoming}
+              carousel
+              emptyMessage={section === 'for-you' ? 'No recommendations are available yet. Like or mark films as watched to get started.' : 'No movies are available in this section yet.'}
+            />}
     </section>
   )
 }
@@ -106,6 +113,7 @@ export default function HomePage() {
   const [results, setResults] = useState<Movie[]>([])
   const [searchError, setSearchError] = useState('')
   const [searching, setSearching] = useState(false)
+  const [hasSearched, setHasSearched] = useState(false)
   const [collection, setCollection] = useState('World Cinema')
 
   async function submitSearch(event: FormEvent<HTMLFormElement>) {
@@ -113,17 +121,21 @@ export default function HomePage() {
     if (!query.trim()) {
       setResults([])
       setSearchError('Enter a movie title to search.')
+      setHasSearched(false)
       return
     }
     setSearching(true)
     setSearchError('')
+    setHasSearched(false)
     try {
       const params = new URLSearchParams({ q: query.trim(), industry })
       const response = await request<{ items: Movie[] }>(`/api/search/title?${params}`)
       setResults(response.items || [])
+      setHasSearched(true)
     } catch (reason) {
       setSearchError(reason instanceof Error ? reason.message : 'Title search is unavailable.')
       setResults([])
+      setHasSearched(true)
     } finally {
       setSearching(false)
     }
@@ -137,18 +149,24 @@ export default function HomePage() {
         <h1>Find your next <span>favourite film</span></h1>
         <p className="hero-subtitle">Search by title, or explore by actor, story or mood.</p>
         <form className="hero-search" onSubmit={submitSearch}>
-          <span className="search-icon" aria-hidden="true">⌕</span>
+          <span className="search-icon"><Icon name="search" /></span>
           <input
             aria-label="Search movies"
             type="search"
             placeholder="Type a movie title"
             value={query}
-            onChange={(event) => setQuery(event.target.value)}
+            onChange={(event) => {
+              setQuery(event.target.value)
+              setHasSearched(false)
+              setSearchError('')
+            }}
           />
           <button type="submit" disabled={searching}>{searching ? 'Searching…' : 'Search'}</button>
         </form>
         {searchError && <p className="error-message" role="alert">{searchError}</p>}
-        {!searching && query.trim() && !searchError && results.length === 0 && <p className="muted-copy">No title matches that search.</p>}
+        {!searching && hasSearched && query.trim() && !searchError && results.length === 0 && (
+          <p className="empty-state" role="status">No title matches that search. Try another title.</p>
+        )}
         {results.length > 0 && (
           <div className="home-search-results">
             <div className="section-heading"><h2>Search results</h2></div>
@@ -156,8 +174,8 @@ export default function HomePage() {
           </div>
         )}
         <div className="hero-actions">
-          <Link to="/by-actor">☆ <span>Explore by actor</span></Link>
-          <Link to="/by-description">⌕ <span>Find by description</span></Link>
+          <Link to="/by-actor"><Icon name="user" size={18} /> <span>Explore by actor</span></Link>
+          <Link to="/by-description"><Icon name="message-square" size={18} /> <span>Find by description</span></Link>
         </div>
       </section>
 

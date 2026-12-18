@@ -14,12 +14,19 @@ const AdminPage = lazy(() => import('./pages/AdminPage'))
 const AccountPage = lazy(() => import('./pages/AccountPage'))
 const NotFoundPage = lazy(() => import('./pages/NotFoundPage'))
 
+function systemTheme(): Theme {
+  return window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'
+}
+
 function readTheme(): Theme {
+  let storedTheme: string | null
   try {
-    return localStorage.getItem('leep-theme') === 'light' ? 'light' : 'dark'
+    storedTheme = localStorage.getItem('leep-theme')
   } catch {
-    return 'dark'
+    return systemTheme()
   }
+  if (storedTheme === 'light' || storedTheme === 'dark') return storedTheme
+  return systemTheme()
 }
 
 function ScrollToTop() {

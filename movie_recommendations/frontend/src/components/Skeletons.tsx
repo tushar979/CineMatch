@@ -1,4 +1,5 @@
 import { Link } from 'react-router-dom'
+import Icon from './Icon'
 
 export function MovieCardSkeleton({ index }: { index: number }) {
   return (
@@ -21,7 +22,7 @@ export function SectionSkeleton({
     <section className="home-section" aria-label={`${title} loading`}>
       <div className="section-heading">
         <h2>{title}</h2>
-        <Link className="view-all-link" to={to}>View all <span aria-hidden="true">→</span></Link>
+        <Link className="view-all-link" to={to}>View all <Icon name="arrow-right" size={18} /></Link>
       </div>
       <div className="skeleton-rail">
         {Array.from({ length: 6 }, (_, index) => <MovieCardSkeleton key={index} index={index} />)}

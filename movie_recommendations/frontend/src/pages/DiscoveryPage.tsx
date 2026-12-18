@@ -24,6 +24,7 @@ export default function DiscoveryPage({ page }: { page: DiscoveryPageId }) {
   const [releaseMonth, setReleaseMonth] = useState('All months')
   const [query, setQuery] = useState('')
   const [description, setDescription] = useState('')
+  const [descriptionSearched, setDescriptionSearched] = useState(false)
   const [actor, setActor] = useState<{ id: string; name: string; image: string } | null>(null)
   const [actors, setActors] = useState<{ id: string; name: string; image: string }[]>([])
   const [caption, setCaption] = useState('')
@@ -108,6 +109,7 @@ export default function DiscoveryPage({ page }: { page: DiscoveryPageId }) {
 
   async function searchDescription(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    setDescriptionSearched(true)
     if (!description.trim()) {
       setError('Write a short description first.')
       return
@@ -138,6 +140,8 @@ export default function DiscoveryPage({ page }: { page: DiscoveryPageId }) {
   const sourceItems = page === 'liked-movies'
     ? Object.values(library.liked).map((movie) => ({ movie }))
     : items
+  const canShowMovieGrid = (page !== 'by-actor' || Boolean(actor))
+    && (page !== 'by-description' || descriptionSearched)
   const visibleItems = sourceItems.filter(({ movie }) => {
     if (page === 'trending' && genre !== 'All' && !movie.genres?.includes(genre)) return false
     if (page === 'upcoming' && genre !== 'All' && !movie.genres?.includes(genre)) return false
@@ -191,7 +195,7 @@ export default function DiscoveryPage({ page }: { page: DiscoveryPageId }) {
             <div className="actor-grid">
               {actors.map((person) => (
                 <button className="actor-card" type="button" key={person.id} onClick={() => { setActor(person); setItems([]); setError('') }}>
-                  <img src={person.image} alt="" loading="lazy" width="100" height="100" />
+                  <img src={person.image} alt={person.name} loading="lazy" width="100" height="100" />
                   <span>{person.name}</span>
                 </button>
               ))}
@@ -201,7 +205,7 @@ export default function DiscoveryPage({ page }: { page: DiscoveryPageId }) {
       )}
       {page === 'by-actor' && actor && (
         <div className="selected-actor">
-          <img src={actor.image} alt="" width="58" height="58" />
+          <img src={actor.image} alt={actor.name} width="58" height="58" />
           <strong>{actor.name}</strong>
           <button type="button" onClick={() => { setActor(null); setItems([]); setLimit(30) }}>Change actor</button>
         </div>
@@ -213,14 +217,25 @@ export default function DiscoveryPage({ page }: { page: DiscoveryPageId }) {
           <button className="primary-link" type="submit" disabled={loading}>{loading ? 'Searching…' : 'Find matching films'}</button>
         </form>
       )}
-      {page === 'for-you' && !Object.keys(library.liked).length && !Object.keys(library.watched).length && (
-        <p className="empty-state">Like a movie or mark it watched to get personalized recommendations. These results are based on popular picks until then.</p>
+      {page === 'for-you' && !Object.keys(library.liked).length && !Object.keys(library.watched).length && items.length > 0 && (
+        <p className="empty-state">Like a movie or mark it watched to personalize these popular picks.</p>
       )}
       {caption && <p className="muted-copy">{caption}</p>}
-      {error && page !== 'by-actor' && <p className="error-message" role="alert">{error}</p>}
+      {error && (page !== 'by-actor' || Boolean(actor)) && <p className="error-message" role="alert">{error}</p>}
       {loading && !items.length ? <PageSkeleton /> : (
         <>
-          <MovieGrid items={visibleItems.slice(0, limit)} onOpen={openMovie} upcoming={page === 'upcoming'} />
+          {canShowMovieGrid && !error && (
+            <MovieGrid
+              items={visibleItems.slice(0, limit)}
+              onOpen={openMovie}
+              upcoming={page === 'upcoming'}
+              emptyMessage={page === 'liked-movies'
+                ? 'No liked movies yet. Save a film with the heart button to see it here.'
+                : page === 'for-you'
+                  ? 'No recommendations are available yet. Like or mark films as watched, then try again.'
+                  : 'No movies match these filters. Try changing your selection.'}
+            />
+          )}
           {series.length > 0 && (
             <section className="related-series">
               <h2>More from the same series</h2>

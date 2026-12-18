@@ -3,24 +3,25 @@ import { Link, NavLink, Outlet, useLocation } from 'react-router-dom'
 import { useAuth0 } from '@auth0/auth0-react'
 import { useAppData } from '../api-context'
 import BrandMark from './BrandMark'
+import Icon, { type IconName } from './Icon'
 import type { Profile } from '../types'
 
 type Theme = 'dark' | 'light'
 
-const mainLinks = [
-  { to: '/', label: 'Home', icon: '⌂', end: true },
-  { to: '/trending', label: 'Trending', icon: '🔥' },
-  { to: '/for-you', label: 'For You', icon: '✦' },
-  { to: '/by-actor', label: 'By Actor', icon: '☆' },
-  { to: '/by-description', label: 'By Description', icon: '⌕' },
-  { to: '/upcoming', label: 'Upcoming', icon: '▦' },
-  { to: '/liked-movies', label: 'Liked Movies', icon: '♥' },
+const mainLinks: { to: string; label: string; icon: IconName; end?: boolean }[] = [
+  { to: '/', label: 'Home', icon: 'home', end: true },
+  { to: '/trending', label: 'Trending', icon: 'flame' },
+  { to: '/for-you', label: 'For You', icon: 'sparkles' },
+  { to: '/by-actor', label: 'By Actor', icon: 'user' },
+  { to: '/by-description', label: 'By Description', icon: 'search' },
+  { to: '/upcoming', label: 'Upcoming', icon: 'calendar' },
+  { to: '/liked-movies', label: 'Liked Movies', icon: 'heart' },
 ]
 
 const editorialLinks = [
-  { to: '/editors-choice', label: "Editor's Choice" },
-  { to: '/hidden-gems', label: 'Hidden Gems' },
-  { to: '/collection', label: 'Cinematic Vault' },
+  { to: '/editors-choice', label: "Editor's Choice", icon: 'star' as const },
+  { to: '/hidden-gems', label: 'Hidden Gems', icon: 'gem' as const },
+  { to: '/collection', label: 'Cinematic Vault', icon: 'archive' as const },
 ]
 
 const mobileLinks = mainLinks.filter((item) =>
@@ -36,7 +37,7 @@ function NavigationLink({
 }: {
   to: string
   label: string
-  icon?: string
+  icon?: IconName
   end?: boolean
   onNavigate?: () => void
 }) {
@@ -47,7 +48,7 @@ function NavigationLink({
       onClick={onNavigate}
       className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
     >
-      {icon && <span className="nav-icon" aria-hidden="true">{icon}</span>}
+      {icon && <span className="nav-icon"><Icon name={icon} /></span>}
       <span>{label}</span>
     </NavLink>
   )
@@ -97,12 +98,12 @@ export default function AppShell({
           <Link className="account-link" to="/account" onClick={() => setMenuOpen(false)}>
             <span className="account-avatar" aria-hidden="true">{accountName.slice(0, 1).toUpperCase()}</span>
             <span className="account-link-copy">{accountName}</span>
-            <span className="account-arrow" aria-hidden="true">›</span>
           </Link>
           {profile.role === 'admin' && (
-            <NavigationLink to="/admin" label="Administration" icon="⚙" onNavigate={() => setMenuOpen(false)} />
+            <NavigationLink to="/admin" label="Administration" icon="settings" onNavigate={() => setMenuOpen(false)} />
           )}
           <button className="logout-button" type="button" onClick={() => void logout({ logoutParams: { returnTo: window.location.origin } })}>
+            <Icon name="log-out" />
             Log out
           </button>
         </div>
@@ -117,7 +118,7 @@ export default function AppShell({
             aria-expanded={menuOpen}
             onClick={() => setMenuOpen((open) => !open)}
           >
-            <span aria-hidden="true">{menuOpen ? '×' : '☰'}</span>
+            <Icon name={menuOpen ? 'close' : 'menu'} />
           </button>
           <Link className="mobile-brand" to="/" aria-label="Leep home">
             <BrandMark />
@@ -136,10 +137,12 @@ export default function AppShell({
             onClick={toggleTheme}
             aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`}
           >
-            <span aria-hidden="true">{theme === 'dark' ? '☼' : '☾'}</span>
+            <Icon name={theme === 'dark' ? 'sun' : 'moon'} />
             <span className="theme-toggle-label">{theme === 'dark' ? 'Light' : 'Dark'}</span>
           </button>
-          <Link className="top-account" to="/account" aria-label={`Account: ${accountName}`}>♙</Link>
+          <Link className="top-account" to="/account" aria-label={`Account: ${accountName}`}>
+            <Icon name="user" />
+          </Link>
         </header>
 
         <main className="page-content" key={location.pathname}>
