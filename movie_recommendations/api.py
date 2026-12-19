@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 import threading
 import time
@@ -20,11 +21,15 @@ import gems
 import search as movie_search
 import omdb
 import ratings
+import scores as scoring
 import store
 from catalog import INDUSTRIES, Catalog, mixed_picks
 from db import NAMES, Database
 from discovery import personal_picks, search_people, series_of
 from sample_data import MOVIES, UPCOMING
+
+
+logger = logging.getLogger(__name__)
 
 
 def _env(name: str) -> str:
@@ -97,6 +102,10 @@ class DescriptionSearch(BaseModel):
     industry: str = "All"
 
 
+class FilterMetadataRequest(BaseModel):
+    movie_ids: list[str] = Field(default_factory=list, max_length=100)
+
+
 class AdminAction(BaseModel):
     action: str
     payload: dict[str, Any] = Field(default_factory=dict)
@@ -140,11 +149,19 @@ def current_identity(authorization: str | None = Header(default=None)) -> Identi
     token_audience = claim_values.get("aud", [])
     if isinstance(token_audience, str):
         token_audience = [token_audience]
-    if audience not in token_audience or claim_values.get("iss") != issuer:
+    audience_matches = audience in token_audience
+    issuer_matches = claim_values.get("iss") == issuer
+    if not audience_matches or not issuer_matches:
+        logger.warning(
+            "Auth0 token rejected: audience_match=%s, issuer_match=%s",
+            audience_matches,
+            issuer_matches,
+        )
         raise HTTPException(status_code=401, detail="Your session is not valid for this application.")
     client_id = _env("AUTH0_CLIENT_ID")
     authorized_party = claim_values.get("azp")
     if authorized_party and authorized_party != client_id:
+        logger.warning("Auth0 token rejected: authorized_party_mismatch")
         raise HTTPException(status_code=401, detail="Your session is not valid for this application.")
     subject = claim_values.get("sub")
     if not subject or claim_values.get("email_verified") is False:
@@ -637,11 +654,41 @@ def movie_details(movie_id: str, industry: str = "All", identity: Identity = Dep
             "editors_choice": movie_id in editor_ids,
             "hidden_gem": movie_id in gem_ids,
         }
-        movie["score"] = store.scores(db).get(movie_id)
     except (RuntimeError, KeyError, TypeError):
         movie["badges"] = {"editors_choice": False, "hidden_gem": False}
-        movie["score"] = None
     return {"movie": movie, "extras": extras, "trailer": trailer, "similar": similar, "ratings": rating}
+
+
+@app.get("/api/movies/{movie_id}/score")
+def movie_score(movie_id: str, identity: Identity = Depends(current_identity)):
+    """Return one precomputed score row; never fetch reviews or run scoring here."""
+    movie_id = _movie_id(movie_id)
+    db = _database()
+    if not db:
+        return {"score": None}
+    try:
+        result = store.score_for_movie(db, movie_id)
+    except RuntimeError:
+        raise HTTPException(status_code=503, detail="Stored movie scores are temporarily unavailable.") from None
+    return {"score": result}
+
+
+@app.post("/api/movies/filter-metadata")
+def movie_filter_metadata(
+    body: FilterMetadataRequest,
+    identity: Identity = Depends(current_identity),
+):
+    """Fetch optional stored filter data once for a bounded set of loaded movies."""
+    db = _database()
+    if not db:
+        return {"items": {}}
+    movie_ids = list(dict.fromkeys(_movie_id(movie_id) for movie_id in body.movie_ids))
+    if not movie_ids:
+        return {"items": {}}
+    try:
+        return {"items": store.discovery_filter_metadata(db, movie_ids)}
+    except RuntimeError:
+        raise HTTPException(status_code=503, detail="Movie filter data is temporarily unavailable.") from None
 
 
 @app.get("/api/admin/{section}")
@@ -674,6 +721,18 @@ def admin_read(
                     "automatic": _catalog("All").vault_list(collection, 2)}
         if section == "movies":
             return {"items": db.movies_list(identity.user_id, q)}
+        if section == "scores":
+            return {
+                "items": db.scores_list(identity.user_id),
+                "parameters": [
+                    {"name": name, "label": label, "weight": weight}
+                    for name, label, weight in scoring.PARAMETERS
+                ],
+                "bands": [
+                    {"min": minimum, "label": label}
+                    for minimum, label in scoring.BANDS
+                ],
+            }
         raise HTTPException(status_code=404, detail="Unknown admin section.")
     except PermissionError:
         raise HTTPException(status_code=403, detail="Only administrators can do this.") from None
@@ -731,6 +790,19 @@ def admin_action(body: AdminAction, identity: Identity = Depends(current_identit
             if not isinstance(payload["published"], bool):
                 raise ValueError("Published must be true or false.")
             db.movie_publish(identity.user_id, int(payload["id"]), payload["published"])
+        elif action == "save-score":
+            movie = payload["movie"]
+            if not isinstance(movie, dict) or not movie.get("id") or not movie.get("title"):
+                raise ValueError("Valid movie details are required.")
+            values = scoring.validate(payload["values"])
+            explanation = str(payload.get("explanation") or "").strip()[:2000]
+            provisional = payload.get("audience_provisional", False)
+            published = payload.get("is_published", False)
+            if not isinstance(provisional, bool) or not isinstance(published, bool):
+                raise ValueError("Provisional and published flags must be booleans.")
+            db.save_score(identity.user_id, movie, values, explanation, provisional, published)
+        elif action == "delete-score":
+            db.delete_score(identity.user_id, int(payload["movie_id"]))
         else:
             raise HTTPException(status_code=400, detail="Unknown administrator action.")
         store.clear()

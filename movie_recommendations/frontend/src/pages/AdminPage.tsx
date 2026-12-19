@@ -3,7 +3,16 @@ import { useAppData } from '../api-context'
 import MovieGrid from '../components/MovieGrid'
 import type { Movie } from '../types'
 
-type AdminTab = 'editors-choice' | 'hidden-gems' | 'collections' | 'movies' | 'statistics'
+type AdminTab = 'scores' | 'editors-choice' | 'hidden-gems' | 'collections' | 'movies' | 'statistics'
+type ScoreParameter = {
+  name: string
+  label: string
+  weight: number
+}
+type ScoreBand = {
+  min: number
+  label: string
+}
 type Row = {
   id?: number
   movie_id?: number
@@ -13,6 +22,9 @@ type Row = {
   status?: string
   is_published?: boolean
   is_featured?: boolean
+  audience_provisional?: boolean
+  final_score?: number | null
+  explanation?: string | null
   eligibility?: number | null
   categories?: string[]
   release_year?: number | null
@@ -21,6 +33,7 @@ type Row = {
   [key: string]: unknown
 }
 const tabs: { id: AdminTab; label: string }[] = [
+  { id: 'scores', label: 'LEEP Scores' },
   { id: 'editors-choice', label: "Editor's Choice" },
   { id: 'hidden-gems', label: 'Hidden Gems' },
   { id: 'collections', label: 'Collections' },
@@ -83,6 +96,7 @@ export default function AdminPage() {
             ))}
           </nav>
           {message && <p className="success-message" role="status">{message}</p>}
+          {tab === 'scores' && <ScoresTab key={refreshKey} request={request} action={action} onError={setError} />}
           {tab === 'editors-choice' && <EditorsTab key={refreshKey} request={request} action={action} onError={setError} />}
           {tab === 'hidden-gems' && <GemsTab key={refreshKey} request={request} action={action} onError={setError} />}
           {tab === 'collections' && <CollectionsTab key={refreshKey} request={request} action={action} onError={setError} />}
@@ -113,6 +127,178 @@ function useAdminData<T>(path: string, request: TabProps['request'], onError: Ta
     return () => { active = false; controller.abort() }
   }, [onError, path, request])
   return data
+}
+
+function ScoresTab({ request, action, onError }: TabProps) {
+  const data = useAdminData<{ items: Row[]; parameters: ScoreParameter[]; bands: ScoreBand[] }>('/api/admin/scores', request, onError)
+  const { openMovie } = useAppData()
+  const [query, setQuery] = useState('')
+  const [found, setFound] = useState<Movie[]>([])
+  const [selected, setSelected] = useState<Movie | null>(null)
+  const [values, setValues] = useState<Record<string, number>>({
+    story: 0,
+    direction: 0,
+    cinematography: 0,
+    acting: 0,
+    originality: 0,
+    audience: 0,
+    impact: 0,
+  })
+  const [explanation, setExplanation] = useState('')
+  const [provisional, setProvisional] = useState(true)
+  const [published, setPublished] = useState(false)
+
+  useEffect(() => {
+    const controller = new AbortController()
+    const timer = window.setTimeout(() => {
+      if (!query.trim()) { setFound([]); return }
+      request<{ items: Movie[] }>(`/api/search/title?q=${encodeURIComponent(query)}&industry=All`, { signal: controller.signal })
+        .then((result) => setFound(result.items || []))
+        .catch((error: unknown) => { if (!controller.signal.aborted) onError(error instanceof Error ? error.message : 'Movie search failed.') })
+    }, 250)
+    return () => { window.clearTimeout(timer); controller.abort() }
+  }, [onError, query, request])
+
+  const parameters = data?.parameters || [
+    { name: 'story', label: 'Story & Screenplay', weight: 2 },
+    { name: 'direction', label: 'Direction', weight: 2 },
+    { name: 'cinematography', label: 'Cinematography', weight: 1.5 },
+    { name: 'acting', label: 'Acting & Performances', weight: 1.5 },
+    { name: 'originality', label: 'Originality & Creativity', weight: 1 },
+    { name: 'audience', label: 'Audience Appreciation', weight: 1 },
+    { name: 'impact', label: 'Emotional & Intellectual Impact', weight: 1 },
+  ]
+  const bands = data?.bands || [
+    { min: 95, label: 'All-Time Masterpiece' },
+    { min: 90, label: 'Exceptional Cinema' },
+    { min: 85, label: 'Outstanding Film' },
+    { min: 80, label: 'Highly Recommended' },
+    { min: 70, label: 'Good Cinema' },
+    { min: 60, label: 'Average Cinema' },
+    { min: 50, label: 'Below Average' },
+    { min: 0, label: 'Poor Cinema' },
+  ]
+
+  function loadScoreForMovie(movie: Movie) {
+    const existing = (data?.items || []).find((row) => row.movies?.app_id === movie.id)
+    setSelected(movie)
+    if (existing) {
+      setValues({
+        story: Number(existing.story ?? 0),
+        direction: Number(existing.direction ?? 0),
+        cinematography: Number(existing.cinematography ?? 0),
+        acting: Number(existing.acting ?? 0),
+        originality: Number(existing.originality ?? 0),
+        audience: Number(existing.audience ?? 0),
+        impact: Number(existing.impact ?? 0),
+      })
+      setExplanation(String(existing.explanation || ''))
+      setProvisional(Boolean(existing.audience_provisional))
+      setPublished(Boolean(existing.is_published))
+    } else {
+      setValues({ story: 0, direction: 0, cinematography: 0, acting: 0, originality: 0, audience: 0, impact: 0 })
+      setExplanation('')
+      setProvisional(true)
+      setPublished(false)
+    }
+  }
+
+  const finalScore = Math.round(
+    parameters.reduce((sum, param) => sum + (Number(values[param.name]) || 0) * param.weight, 0) * 100,
+  ) / 100
+  const classification = bands.find((band) => finalScore >= band.min)?.label || 'Poor Cinema'
+  const existingRow = selected ? (data?.items || []).find((row) => row.movies?.app_id === selected.id) : undefined
+
+  async function save(event: FormEvent) {
+    event.preventDefault()
+    if (!selected) return
+    await action('save-score', {
+      movie: selected,
+      values,
+      explanation: explanation.trim(),
+      audience_provisional: provisional,
+      is_published: published,
+    })
+    setSelected(null)
+    setQuery('')
+  }
+
+  return (
+    <div className="admin-panel">
+      <h2>LEEP Cinematic Excellence Scores</h2>
+      <form className="admin-form" onSubmit={save}>
+        <label>Search for a movie<input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Type a title" /></label>
+        {found.length > 0 && (
+          <div className="admin-search-results">
+            {found.slice(0, 8).map((movie) => (
+              <button type="button" key={movie.id} onClick={() => loadScoreForMovie(movie)}>
+                {movie.title} ({movie.year || 'year unknown'})
+              </button>
+            ))}
+          </div>
+        )}
+        {selected && (
+          <>
+            <p>Selected: <button type="button" className="text-button" onClick={() => openMovie(selected)}>{selected.title}</button></p>
+            <div className="threshold-grid">
+              {parameters.map((param) => (
+                <label key={param.name}>{param.label} (×{param.weight})
+                  <input
+                    type="number"
+                    min={0}
+                    max={10}
+                    step={0.1}
+                    value={values[param.name] ?? 0}
+                    onChange={(event) => setValues((current) => ({ ...current, [param.name]: Number(event.target.value) }))}
+                  />
+                </label>
+              ))}
+            </div>
+            <p className="detail-badge">Final score: {finalScore}/100 · {classification}</p>
+            <label>Editorial explanation<textarea value={explanation} onChange={(event) => setExplanation(event.target.value)} maxLength={2000} /></label>
+            <div className="admin-inline-fields">
+              <label><input type="checkbox" checked={provisional} onChange={(event) => setProvisional(event.target.checked)} /> Audience Appreciation is provisional</label>
+              <label><input type="checkbox" checked={published} onChange={(event) => setPublished(event.target.checked)} /> Publish this score</label>
+            </div>
+            <div className="admin-row-actions">
+              <button className="primary-link" type="submit">Save score</button>
+              {existingRow?.movie_id != null && (
+                <button type="button" onClick={() => { void action('delete-score', { movie_id: existingRow.movie_id }); setSelected(null) }}>
+                  Delete score
+                </button>
+              )}
+            </div>
+          </>
+        )}
+      </form>
+      <h3>Scored movies</h3>
+      <div className="admin-list">
+        {(data?.items || []).map((row) => {
+          const score = row.final_score != null ? Number(row.final_score) : null
+          const band = score != null ? (bands.find((item) => score >= item.min)?.label || 'Poor Cinema') : 'Pending'
+          const movieDetails = row.movies?.details
+          return (
+            <article className="admin-row" key={row.movie_id}>
+              <div>
+                <strong>{row.movies?.title || 'Unknown movie'}</strong>
+                <p>
+                  {score != null ? `${score}/100 · ${band}` : 'No final score'} · {row.is_published ? 'Published' : 'Draft'}
+                  {row.audience_provisional ? ' · Provisional audience' : ''}
+                </p>
+              </div>
+              <div className="admin-row-actions">
+                {movieDetails && (
+                  <button type="button" onClick={() => loadScoreForMovie(movieDetails)}>Edit</button>
+                )}
+                <button type="button" onClick={() => void action('delete-score', { movie_id: row.movie_id })}>Delete</button>
+              </div>
+            </article>
+          )
+        })}
+        {!data?.items?.length && <p className="muted-copy">No scores yet. Search for a movie above to add the first.</p>}
+      </div>
+    </div>
+  )
 }
 
 function EditorsTab({ request, action, onError }: TabProps) {
@@ -336,6 +522,7 @@ type AdminStats = {
   watched: number
   reminders: number
   picks: number
+  gems?: { auto: number; featured: number; excluded: number }
   search_count: number
   search_average_ms: number
   search_median_ms: number
@@ -355,7 +542,10 @@ function StatisticsTab({ request, onError }: Pick<TabProps, 'request' | 'onError
   if (!data) return <p className="muted-copy">Loading statistics…</p>
   const metrics: [string, string | number][] = [
     ['Users', data.users], ['Admins', data.admins], ['Likes', data.likes], ['Watched', data.watched],
-    ['Reminders', data.reminders], ["Editor's Choice", data.picks], ['Searches', data.search_count],
+    ['Reminders', data.reminders], ["Editor's Choice", data.picks],
+    ['Hidden Gems (auto / featured)', `${data.gems?.auto ?? 0} / ${data.gems?.featured ?? 0}`],
+    ['Hidden Gems excluded', data.gems?.excluded ?? 0],
+    ['Searches', data.search_count],
     ['Average search', `${data.search_average_ms} ms`], ['Median search', `${data.search_median_ms} ms`],
     ['Search cache hits', `${data.search_cache_hit_rate}%`], ['Indexed movies', data.indexed_movies],
     ['Pending jobs', data.pending_jobs], ['Failed jobs', data.failed_jobs],

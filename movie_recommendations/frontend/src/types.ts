@@ -15,7 +15,17 @@ export type Movie = {
   country?: string
   gem?: { imdb_rating?: number; imdb_votes?: number }
   badges?: { editors_choice?: boolean; hidden_gem?: boolean }
-  score?: { final: number; explanation: string; provisional: boolean } | null
+  score?: LeepScore | null
+}
+
+export type LeepScore = {
+  final: number | null
+  classification: string | null
+  parameters: Record<string, number>
+  explanation: string
+  provisional: boolean
+  audience_confidence: string
+  audience_confidence_details: Record<string, unknown>
 }
 
 export type MovieItem = {
@@ -24,6 +34,12 @@ export type MovieItem = {
   rating?: { rating?: number; votes?: number } | null
   category?: string
   categories?: string[]
+}
+
+export type MovieFilterMetadata = {
+  leep_score?: number
+  hidden_gem?: boolean
+  review_count?: number
 }
 
 export type Library = {

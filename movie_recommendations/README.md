@@ -13,12 +13,14 @@ API process; none belong in browser `VITE_*` variables.
 
 ### 1. Configure Auth0
 
-Use an Auth0 Single Page Application and an Auth0 API. The API's identifier is the
-`AUTH0_AUDIENCE`. Configure the API to sign access tokens with RS256.
+Use an Auth0 Single Page Application. The frontend can sign users in without an API
+audience. To use the protected FastAPI endpoints, create an Auth0 API and use its
+exact Identifier as both `AUTH0_AUDIENCE` and `VITE_AUTH0_AUDIENCE`. Configure the API
+to sign access tokens with RS256.
 
-For local development, add `http://localhost:5173` to the SPA's allowed callback URLs,
-allowed logout URLs and allowed web origins. Add `http://localhost:5173` to the API's
-`CORS_ORIGINS` value.
+For local development, add both `http://127.0.0.1:5173` and `http://localhost:5173`
+to the SPA's allowed callback URLs, allowed logout URLs and allowed web origins. Add
+both origins to the API's `CORS_ORIGINS` value.
 
 ### 2. Configure server-side environment
 
@@ -29,8 +31,9 @@ Copy-Item .env.example .env
 notepad .env
 ```
 
-Set the Auth0 domain, SPA client ID and API audience. Add the existing provider and
-Supabase credentials needed by the features you want to use. `TMDB_KEY` is needed for
+Set the Auth0 domain and SPA client ID. Set `AUTH0_AUDIENCE` to the Identifier of an
+Auth0 API if the FastAPI endpoints will be used. Add the existing provider and Supabase
+credentials needed by the features you want to use. `TMDB_KEY` is needed for
 live movie data; without it, the existing sample catalogue is used. Supabase is needed
 for cross-device saved lists and admin features. Gemini is used only for semantic
 embeddings; XAI is optional for Grok text suggestions.
@@ -62,8 +65,10 @@ npm ci
 npm run dev
 ```
 
-Set `VITE_AUTH0_DOMAIN`, `VITE_AUTH0_CLIENT_ID` and `VITE_AUTH0_AUDIENCE` in
-`frontend/.env.local`, then open the Vite URL printed in the terminal (normally
+Set `VITE_AUTH0_DOMAIN` and `VITE_AUTH0_CLIENT_ID` in `frontend/.env.local`. Leave
+`VITE_AUTH0_AUDIENCE` empty unless you created an Auth0 API with that exact Identifier.
+If the API is configured, set the same Identifier for `VITE_AUTH0_AUDIENCE` and
+`AUTH0_AUDIENCE`. Then open the Vite URL printed in the terminal (normally
 `http://localhost:5173`). The local Vite server proxies `/api` to port 8000.
 
 ### Streamlit remains available

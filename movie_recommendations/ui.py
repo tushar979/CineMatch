@@ -1,4 +1,5 @@
 import json
+import time
 from datetime import date
 from html import escape
 from pathlib import Path
@@ -7,14 +8,17 @@ from urllib.parse import quote_plus
 import streamlit as st
 
 import art
+import catalog as catalog_module
 from catalog import INDUSTRIES, Catalog, mixed_picks
-from components import grid, store
+from components import grid, lazy_gate, store as browser_store
 from auth import account_box, require_login
 from brand import BRAND, favicon, logo, theme_css
 import admin
 import gems
 import omdb
+import ratings
 import store
+import search as movie_search
 from db import NAMES, Database
 from discovery import personal_picks, search_people, series_of
 
@@ -135,10 +139,21 @@ def release_text(movie):
     return f"{'Listed for' if status == 'listed' else 'Expected'} {day.day} {day:%b %Y}"
 
 
+def imdb_ratings(movies):
+    """Look up IMDb ratings for the cards about to be drawn, spending at most about 3 seconds per page view."""
+    if not (catalog.live and omdb_key) or state.get("rating_wait", 0) <= 0:
+        return
+    state.rating_wait -= ratings.prefetch(
+        secret, omdb_key, movies, min(state.rating_wait, 2.5), db=database
+    )
+
+
 def cards(key, movies, reasons=None, upcoming=False, fill="all"):
     if not movies:
         st.info("No movies to show. Try a different search or filter.")
         return
+    if not upcoming:
+        imdb_ratings(movies)
     items = []
     for m in movies:
         meta = release_text(m) if upcoming else str(m["year"] or "Year unknown")
@@ -146,7 +161,7 @@ def cards(key, movies, reasons=None, upcoming=False, fill="all"):
             meta += " · " + ", ".join(m["genres"][:2])
         story = m["story"] if len(m["story"]) <= 110 else m["story"][:107].rsplit(" ", 1)[0] + "..."
         items.append({"id": m["id"], "title": m["title"], "image": art.poster(m), "meta": meta,
-                      "rating": None if upcoming else m["rating"], "story": story if upcoming else "",
+                      "rating": None if upcoming else (ratings.get(m) or {}).get("rating"), "story": story if upcoming else "",
                       "reason": (reasons or {}).get(m["id"], ""),
                       "source": "TMDB" if m["id"].startswith("t") else "sample",
                       "liked": m["id"] in state.liked, "reminded": m["id"] in state.reminders})
@@ -256,21 +271,29 @@ NOTHING_YET = ("Like a movie (♡), or open one and choose **Mark as watched**, 
 
 
 def show_trailer(movie):
+    """The official trailer in a 16:9 player. It loads only after the visitor presses play, and never autoplays."""
     if not (catalog.live and movie["id"].startswith("t")):
         st.info("Sample movies are made up, so they have no trailer.")
         return
     try:
         video = catalog.trailer(movie)
-    except RuntimeError as error:
-        st.warning(f"Could not load the trailer. {error}")
+    except RuntimeError:
+        st.info("The trailer could not be loaded right now. Close this window and open the movie again.")
         return
-    if video:
-        url = f"https://www.youtube.com/watch?v={video['key']}"
-        st.markdown(f"**{video['type']}**")
-        st.video(url, autoplay=state.get("play", False))
-        st.link_button("Open on YouTube", url)
-    else:
+    if not video:
         st.info("No official trailer is available for this movie yet.")
+        return
+    url = f"https://www.youtube.com/watch?v={video['key']}"
+    if state.get("play"):
+        st.video(url, autoplay=False)
+        st.link_button("Open on YouTube", url)
+        return
+    html(f'<div style="aspect-ratio:16/9;border-radius:12px;background:#000 url(https://i.ytimg.com/vi/{escape(video["key"])}/hqdefault.jpg) '
+         'center/cover;display:flex;align-items:center;justify-content:center;font-size:54px;color:#fff;'
+         'text-shadow:0 2px 12px #000" role="img" aria-label="Trailer preview">▶</div>')
+    if st.button("▶ Play trailer", key="d_trailer", type="primary", width="stretch"):
+        state.play = True
+        st.rerun(scope="fragment")
 
 
 def show_ratings(movie):
@@ -286,8 +309,8 @@ def show_ratings(movie):
         st.caption(str(error))
         return
     if found and found.get("imdb_rating"):
-        votes = f" ({found['imdb_votes']:,} votes)" if found.get("imdb_votes") else ""
-        st.markdown(f"**IMDb** ★ {found['imdb_rating']}{votes}")
+        votes = f" · {found['imdb_votes']:,} votes" if found.get("imdb_votes") else ""
+        st.markdown(f"**IMDb {found['imdb_rating']:.1f}/10**{votes}")
     else:
         st.caption("IMDb rating is not available for this film.")
 
@@ -362,38 +385,38 @@ def details(movie):
         extras = catalog.extras(movie)
     except RuntimeError:
         extras = None
-    if extras and extras.get("backdrop") and not state.get("play"):
-        st.image(extras["backdrop"], width="stretch")
-    if state.get("play"):
-        show_trailer(movie)
-    elif st.button("▶ Watch trailer", key="d_trailer", type="primary"):
-        state.play = True
-        show_trailer(movie)
-    left, right = st.columns([1, 2])
-    left.markdown(f'<img src="{art.poster(movie)}" alt="Poster of {escape(movie["title"])}" '
-                  'style="width:100%;max-width:260px;border-radius:10px">', unsafe_allow_html=True)
-    with right:
-        st.subheader(movie["title"])
-        source = "TMDB" if movie["id"].startswith("t") else "sample"
-        score = f"★ {movie['rating']} ({source} rating)" if movie["rating"] else "Not yet rated"
-        st.write(f"{movie['year'] or release_text(movie)} · {score}")
-        st.write("**Genre:** " + (", ".join(movie["genres"]) or "Not listed"))
-        badges(movie)
-        show_ratings(movie)
-        st.write(movie["story"])
-        if extras is not None or catalog.live and movie["id"].startswith("t"):
-            show_cast(extras)
-        liked = movie["id"] in state.liked
-        with st.container(key="liked_button" if liked else "like_button"):
-            st.button("♥ Liked" if liked else "♡ Like", on_click=toggle, args=("liked", movie), key="d_like")
-        upcoming = bool(movie.get("date") and movie["date"] > date.today().isoformat()) or movie.get("status") == "unconfirmed"
-        if not upcoming:
-            seen = movie["id"] in state.watched
-            st.button("✓ Watched" if seen else "Mark as watched", on_click=toggle, args=("watched", movie), key="d_seen")
-        show_similar(movie)
-        if st.button("Close", key="d_close"):
-            close_detail()
-            st.rerun()
+    show_trailer(movie)
+    st.subheader(movie["title"])
+    st.write(f"{movie['year'] or release_text(movie)}")
+    st.write("**Genre:** " + (", ".join(movie["genres"]) or "Not listed"))
+    badges(movie)
+    if database:
+        try:
+            leep_score = store.score_for_movie(database, movie["id"])
+        except RuntimeError:
+            leep_score = None
+        if leep_score and leep_score.get("final") is not None:
+            provisional_note = " · Provisional audience data" if leep_score.get("provisional") else ""
+            st.markdown(
+                f"**LEEP score: {leep_score['final']:g}/100 · {leep_score['classification']}{provisional_note}**"
+            )
+            if leep_score.get("explanation"):
+                st.caption(leep_score["explanation"])
+    show_ratings(movie)
+    st.write(movie["story"])
+    if extras is not None or catalog.live and movie["id"].startswith("t"):
+        show_cast(extras)
+    liked = movie["id"] in state.liked
+    with st.container(key="liked_button" if liked else "like_button"):
+        st.button("♥ Liked" if liked else "♡ Like", on_click=toggle, args=("liked", movie), key="d_like")
+    upcoming = bool(movie.get("date") and movie["date"] > date.today().isoformat()) or movie.get("status") == "unconfirmed"
+    if not upcoming:
+        seen = movie["id"] in state.watched
+        st.button("✓ Watched" if seen else "Mark as watched", on_click=toggle, args=("watched", movie), key="d_seen")
+    show_similar(movie)
+    if st.button("Close", key="d_close"):
+        close_detail()
+        st.rerun()
     # A button inside a dialog reruns only the dialog, so refresh the page when saved data changed.
     if snapshot() != state.rendered:
         st.rerun()
@@ -430,6 +453,7 @@ with st.container(key="phone_account"):
     with st.expander("👤 Account"):
         account_box("_phone")
 
+state.rating_wait = 0.25  # IMDb lookups continue in the background after a short initial wait
 industry = st.pills("Industry", ["All"] + list(INDUSTRIES), key="industry") or "All"
 try:
     secret = st.secrets["TMDB_KEY"]
@@ -439,14 +463,20 @@ try:
     gemini = st.secrets["GEMINI_API_KEY"]
 except Exception:
     gemini = ""
-catalog = Catalog(secret, industry, gemini)
+try:
+    xai_key = st.secrets["XAI_API_KEY"]
+except Exception:
+    xai_key = ""
+try:
+    backup = st.secrets["TMDB_KEY_2"]  # optional second key, used only if the first is refused or out of quota
+except Exception:
+    backup = ""
+catalog_module.set_backup_key(secret, backup)
+catalog = Catalog(secret, industry, gemini, xai_key)
 try:
     omdb_key = st.secrets["OMDB_API_KEY"]
 except Exception:
     omdb_key = ""
-if database and catalog.live:
-    gems.maybe_refresh(database, secret, omdb_key)  # runs in the background at most once a day
-
 with sidebar_notes:
     if catalog.live:
         st.caption("This product uses the TMDB API but is not endorsed or certified by TMDB.")
@@ -475,27 +505,63 @@ state.rendered = snapshot()
 def home():
     html(f'<div class="hero">{logo(mode, 96)}<div class="title">Find your next <span>favourite film</span></div>'
          '<div class="sub">Search by title, or explore by actor, story or mood.</div></div>')
-    query = st.text_input("Search movies", placeholder="Type a movie title", key="search")
-    if query.strip():
-        shelf(f"Results for “{query.strip()}”")
-        cards("home_search", catalog.search(query.strip()))
+    with st.form("home_search_form"):
+        query = st.text_input("Search movies", placeholder="Type a movie title", key="search")
+        submitted = st.form_submit_button("Search")
+    if submitted:
+        normalized_query = query.strip()
+        if normalized_query:
+            state.home_search_results = {
+                "query": normalized_query,
+                "industry": catalog.industry,
+                "movies": catalog.search(normalized_query),
+            }
+        else:
+            state.pop("home_search_results", None)
+    saved_search = state.get("home_search_results")
+    if saved_search:
+        if saved_search["industry"] != catalog.industry:
+            saved_search = {
+                "query": saved_search["query"],
+                "industry": catalog.industry,
+                "movies": catalog.search(saved_search["query"]),
+            }
+            state.home_search_results = saved_search
+        shelf(f"Results for “{saved_search['query']}”")
+        cards("home_search", saved_search["movies"])
         return
     one, two = st.columns(2)
     one.button("⭐  Explore by actor", on_click=go, args=("By Actor",), width="stretch")
     two.button("🔍  Find by description", on_click=go, args=("By Description",), width="stretch")
     shelf("Trending Now", "Trending", keep_genre)
-    cards("home_trending", catalog.trending(genre_pills("home_genre"))[:24], fill="preview")
-    shelf("Picked for You", "For You")
-    if any(personal()):
-        show_picks("home_picks", 24, "preview")
+    cards("home_trending", catalog.trending(genre_pills("home_genre"))[:24], fill="carousel")
+
+    def picked():
+        shelf("Picked for You", "For You")
+        if any(personal()):
+            show_picks("home_picks", 24, "carousel")
+        else:
+            st.info(NOTHING_YET)
+            cards("home_starters", catalog.trending()[:24], fill="carousel")
+
+    def soon():
+        shelf("Coming Soon", "Upcoming")
+        cards("home_soon", catalog.upcoming()[:24], upcoming=True, fill="carousel")
+
+    # Only the first section loads at once. The others load shortly before they scroll into view.
+    lazy("picked", picked)
+    lazy("soon", soon)
+    lazy("editors", editors_block)
+    lazy("gems", gems_block)
+    lazy("vault", vault_block)
+
+
+def lazy(key, draw):
+    """Draw a section now if it has been seen before, otherwise show a placeholder until it nears the screen."""
+    if state.get(f"seen_{key}"):
+        draw()
     else:
-        st.info(NOTHING_YET)
-        cards("home_starters", catalog.trending()[:24], fill="preview")
-    shelf("Coming Soon", "Upcoming")
-    cards("home_soon", catalog.upcoming()[:24], upcoming=True, fill="preview")
-    editors_block()
-    gems_block()
-    vault_block()
+        lazy_gate(f"gate_{key}", lambda: state.update({f"seen_{key}": True}))
 
 
 # ---------- editorial sections: Editor's Choice, Hidden Gems, The Cinematic Vault Collections ----------
@@ -635,7 +701,7 @@ def collection_page():
 
 def trending():
     html('<div class="title">Trending</div><div class="sub">Choose “All” to see every trending movie. '
-         'Ranked by TMDB rating, weighted by number of votes, plus popularity.</div>')
+         'Ranked by audience ratings, weighted by number of votes, plus popularity.</div>')
     genre = genre_pills("trend_genre")
     paged("trending", lambda pages: catalog.trending(genre))
 
@@ -691,6 +757,7 @@ def fill_to_six(results, request, report):
 
 def run_search(request):
     """Search once, when the form is submitted, and return what should be shown."""
+    started = time.perf_counter()
     found = {"industry": catalog.industry, "live": catalog.live, "warning": "", "error": "", "results": [],
              "reasons": {}, "series": [], "caption": ""}
     with st.status("Searching...") as status:
@@ -699,30 +766,67 @@ def run_search(request):
             st.write(message)
 
         try:
-            people = None
-            try:
-                people = search_people(catalog, request, report)
-            except RuntimeError as error:
-                found["warning"] = f"{error}. Searching by description instead."
-            if people and people[0]:
-                results, found["reasons"], note = people
-                found["caption"] = f"Matched by name against TMDB cast and director credits. {note}".strip()
-                if not catalog.live:
-                    found["caption"] = f"Matched against sample cast lists. {note}"
-            else:
+            hashed = movie_search.query_hash(request, catalog.industry)
+            exact_cached = database.search_cache_get(hashed, catalog.industry, "exact") if database else None
+            results = exact_cached
+            search_mode = "exact"
+            gemini_requests = 0
+            tmdb_requests = 0
+            failed_requests = 0
+            cache_hit = exact_cached is not None
+
+            if results is None:
+                exact_results = catalog.search(request)
+                exact_matches = [
+                    movie for movie in exact_results
+                    if movie["title"].lower() == request.lower()
+                    or movie["title"].lower().startswith(request.lower())
+                ]
+                if exact_matches:
+                    results = exact_matches[:40]
+                    if database:
+                        database.search_cache_put(hashed, catalog.industry, "exact", results)
+                    found["caption"] = "Exact title and title-prefix matches."
+                    tmdb_requests += 1
+
+            if results is None:
+                people = None
+                try:
+                    people = search_people(catalog, request, report)
+                except RuntimeError as error:
+                    found["warning"] = f"{error}. Searching by description instead."
+                    failed_requests += 1
+                if people and people[0]:
+                    results, found["reasons"], note = people
+                    found["caption"] = f"Matched by name against TMDB cast and director credits. {note}".strip()
+                    search_mode = "exact"
+                    if not catalog.live:
+                        found["caption"] = f"Matched against sample cast lists. {note}"
+                    tmdb_requests += 1
+
+            if results is None:
                 results = None
-                if catalog.live and catalog.gemini_key:
+                if database and catalog.gemini_key:
                     try:
-                        results = catalog.describe_with_ai(request, report)
-                        found["caption"] = ("Suggested by Google Gemini, with details from TMDB. AI can be wrong, "
-                                            "so check the story. Your description is sent to Google.")
+                        semantic_rows, cache_hit = movie_search.semantic_search(
+                            database, catalog.gemini_key, request, catalog.industry, 40
+                        )
+                        gemini_requests += 0 if cache_hit else 1
+                        app_ids = [row["app_id"] for row in semantic_rows]
+                        if app_ids:
+                            results = catalog.movies_from_app_ids(app_ids)
+                            found["caption"] = "Gemini semantic matches, ranked by stored movie embeddings."
+                            search_mode = "semantic"
+                            tmdb_requests += len(app_ids)
                     except RuntimeError as error:
-                        found["warning"] = f"AI search did not work: {error}. Showing simple word matching instead."
+                        found["warning"] = f"Semantic search did not work: {error}. Showing simple word matching instead."
+                        failed_requests += 1
                         report("Gemini is not available. Switching to word matching...")
                 if results is None:
                     results = catalog.describe(request, report)
                     source = "popular TMDB movies" if catalog.live else "the sample movies"
                     found["caption"] = f"Simple word matching over {source}. It matches English words only."
+                    search_mode = "fallback"
 
             matches = results[:6]
             found["results"] = fill_to_six(matches, request, report)
@@ -739,6 +843,22 @@ def run_search(request):
         except RuntimeError as error:
             found["error"] = str(error)
             status.update(label="Search failed", state="error")
+        response_ms = int((time.perf_counter() - started) * 1000)
+        if database:
+            database.search_event({
+                "query_hash": hashed,
+                "industry": catalog.industry,
+                "mode": search_mode,
+                "cache_hit": cache_hit,
+                "success": not bool(found["error"]),
+                "response_ms": response_ms,
+                "result_count": len(found["results"]),
+                "gemini_requests": gemini_requests,
+                "tmdb_requests": tmdb_requests,
+                "omdb_requests": 0,
+                "failed_requests": failed_requests,
+                "error_code": "runtime_error" if found["error"] else None,
+            })
     return found
 
 
@@ -816,9 +936,8 @@ try:
 except RuntimeError as error:
     st.error(str(error))
     st.button("Try again")
-
 # Runs last, so it saves the newest changes. Nothing is written until the old data has been read.
 if database:
     save_to_database()
 else:
-    store({n: state[n] for n in NAMES} if state.loaded else None, load_saved, owner)
+    browser_store({n: state[n] for n in NAMES} if state.loaded else None, load_saved, owner)

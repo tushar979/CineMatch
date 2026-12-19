@@ -5,6 +5,7 @@ import streamlit as st
 
 import gems
 import omdb
+from scores import PARAMETERS, classify, total, validate
 import store
 
 CATEGORIES = ["Editor's Pick", "Movie of the Week", "Underrated Recommendation", "Must-Watch Cinema",
@@ -53,7 +54,7 @@ def _scores_tab(db, catalog, owner, omdb_key):
         _guides(catalog, db, omdb_key, movie)
         values, columns = {}, st.columns(2)
         for i, (name, label, weight) in enumerate(PARAMETERS):
-            values[name] = columns[i % 2].number_input(f"{label} (×{weight:g})", 0.0, 10.0, float(row[name]) if row else 0.0, 0.1,
+            values[name] = columns[i % 2].number_input(f"{label} (×{weight:g})", 0.0, 10.0, float(row[name] or 0.0) if row else 0.0, 0.1,
                                                        format="%.1f", key=f"sc_{movie['id']}_{name}")
         final = total(values)
         st.metric("Final score", f"{final:g} / 100", classify(final), delta_color="off")
@@ -83,7 +84,9 @@ def _scores_tab(db, catalog, owner, omdb_key):
                 st.error(str(error) if isinstance(error, PermissionError) else "The database could not be reached.")
     st.markdown("#### Scored movies")
     if rows:
-        st.dataframe([{"Movie": r["movies"]["title"], "Score": float(r["final_score"]), "Class": classify(float(r["final_score"])),
+        st.dataframe([{"Movie": r["movies"]["title"],
+                       "Score": float(r["final_score"]) if r.get("final_score") is not None else None,
+                       "Class": classify(float(r["final_score"])) if r.get("final_score") is not None else "Pending",
                        "Published": r["is_published"], "Provisional audience": r["audience_provisional"]}
                       for r in rows if r.get("movies")], hide_index=True, width="stretch")
     else:
@@ -289,6 +292,29 @@ def _stats_tab(db, owner):
     one.metric("Editor's Choice picks", data["picks"])
     two.metric("Hidden Gems (auto / featured)", f"{data['gems']['auto']} / {data['gems']['featured']}")
     three.metric("Hidden Gems excluded", data["gems"]["excluded"])
+    st.markdown("#### Search and indexing")
+    one, two, three, four = st.columns(4)
+    one.metric("Average search", f"{data['search_average_ms']} ms")
+    two.metric("Median search", f"{data['search_median_ms']} ms")
+    three.metric("Search cache hit rate", f"{data['search_cache_hit_rate']}%")
+    four.metric("Indexed movies", data["indexed_movies"])
+    one, two, three, four = st.columns(4)
+    one.metric("Pending jobs", data["pending_jobs"])
+    two.metric("Failed jobs", data["failed_jobs"])
+    three.metric("Pending index work", data["index_pending"])
+    four.metric("Failed index work", data["index_failed"])
+    st.markdown("#### API usage")
+    st.dataframe([
+        {
+            "Provider": provider.upper(),
+            "Requests": usage["requests"],
+            "Failed": usage["failed"],
+            "Cache hits": usage["cache_hits"],
+        }
+        for provider, usage in data["api_usage"].items()
+    ], hide_index=True, width="stretch")
+    st.caption(f"Measured from the latest {data['search_count']} search events. "
+               f"{data['search_failed_requests']} failed search requests recorded.")
     st.markdown("#### Most liked movies")
     if data["top_liked"]:
         st.dataframe([{"Movie": t, "Likes": n} for t, n in data["top_liked"]], hide_index=True, width="stretch")
@@ -329,8 +355,10 @@ def render(db, catalog, owner, omdb_key):
     if not allowed:
         st.error("Only administrators can open this page.")
         return
-    picks_tab, gems_tab, collections_tab, movies_tab, stats_tab = st.tabs(
-        ["Editor's Choice", "Hidden Gems", "Collections", "Movies", "Statistics"])
+    scores_tab, picks_tab, gems_tab, collections_tab, movies_tab, stats_tab = st.tabs(
+        ["LEEP Scores", "Editor's Choice", "Hidden Gems", "Collections", "Movies", "Statistics"])
+    with scores_tab:
+        _scores_tab(db, catalog, owner, omdb_key)
     with picks_tab:
         _picks_tab(db, catalog, owner)
     with gems_tab:

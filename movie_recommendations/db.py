@@ -211,6 +211,159 @@ class Database:
         except RuntimeError:
             return []
 
+    def enqueue_due_lces_jobs(self, limit=250):
+        rows = self._call("POST", "rpc/enqueue_due_lces_jobs",
+                          rows={"p_limit": max(1, min(int(limit), 1000))})
+        if isinstance(rows, int):
+            return rows
+        if not rows:
+            return 0
+        value = rows[0]
+        if isinstance(value, dict):
+            return int(next(iter(value.values())))
+        return int(value)
+
+    def claim_lces_job(self, owner, lease_seconds=7200):
+        return self._call("POST", "rpc/claim_lces_job",
+                          rows={"p_lease_owner": owner,
+                                "p_lease_seconds": int(lease_seconds)})
+
+    def finish_lces_job(self, job_id, owner, error=None):
+        self._call("POST", "rpc/finish_lces_job",
+                   rows={"p_job_id": int(job_id), "p_lease_owner": owner, "p_error": error})
+
+    def lces_movie(self, movie_id):
+        rows = self._call("GET", "cinematic_scores", {
+            "movie_id": f"eq.{int(movie_id)}",
+            "is_published": "eq.true",
+            "select": "movie_id,story,direction,cinematography,acting,originality,audience,impact,updated_at,"
+                      "movies(tmdb_id,app_id,title)",
+            "limit": "1",
+        })
+        return rows[0] if rows else None
+
+    def lces_state(self, movie_id):
+        rows = self._call("GET", "lces_movie_state", {
+            "movie_id": f"eq.{int(movie_id)}",
+            "select": "last_rating_refresh_at,last_reviews_refresh_at,last_score_updated_at,review_page_cursor",
+            "limit": "1",
+        })
+        return rows[0] if rows else {}
+
+    def update_lces_state(self, movie_id, **fields):
+        allowed = {
+            "last_rating_refresh_at",
+            "last_reviews_refresh_at",
+            "last_score_updated_at",
+            "review_page_cursor",
+        }
+        update = {key: value for key, value in fields.items() if key in allowed}
+        if not update:
+            return
+        update["updated_at"] = datetime.now(timezone.utc).isoformat()
+        self._call("POST", "lces_movie_state", {"on_conflict": "movie_id"},
+                   {"movie_id": int(movie_id), **update},
+                   "resolution=merge-duplicates,return=minimal")
+
+    def save_lces_rating_snapshot(self, movie_id, captured_on, rating, vote_count):
+        self._call("POST", "movie_rating_snapshots", {"on_conflict": "movie_id,captured_on"},
+                   {"movie_id": int(movie_id), "captured_on": captured_on,
+                    "vote_average": rating, "vote_count": int(vote_count)},
+                   "resolution=merge-duplicates,return=minimal")
+
+    def save_lces_reviews(self, movie_id, reviews):
+        if not reviews:
+            return
+        rows = [{
+            "movie_id": int(movie_id),
+            "tmdb_review_id": review["id"],
+            "author_name": review.get("author"),
+            "review_url": review.get("url"),
+            "review_text": review["content"],
+            "author_rating": review.get("rating"),
+            "review_created_at": review.get("created_at"),
+        } for review in reviews]
+        self._call("POST", "movie_audience_reviews", {"on_conflict": "movie_id,tmdb_review_id"},
+                   rows, "resolution=ignore-duplicates,return=minimal")
+
+    def lces_unanalyzed_reviews(self, movie_id, limit=100):
+        return self._call("GET", "movie_audience_reviews", {
+            "movie_id": f"eq.{int(movie_id)}",
+            "sentiment": "is.null",
+            "select": "tmdb_review_id,review_text,author_rating",
+            "order": "collected_at.asc",
+            "limit": str(max(1, min(int(limit), 500))),
+        })
+
+    def save_lces_sentiments(self, movie_id, rows):
+        if not rows:
+            return
+        updates = [{
+            "tmdb_review_id": row["tmdb_review_id"],
+            "sentiment": row["sentiment"],
+        } for row in rows]
+        result = self._call("POST", "rpc/set_lces_review_sentiments", rows={
+            "p_movie_id": int(movie_id),
+            "p_review_rows": updates,
+            "p_model": rows[0]["model"],
+            "p_prompt_version": rows[0]["prompt_version"],
+        })
+        if isinstance(result, int):
+            updated_count = result
+        elif isinstance(result, list) and result:
+            value = result[0]
+            updated_count = int(next(iter(value.values()))) if isinstance(value, dict) else int(value)
+        else:
+            updated_count = 0
+        if updated_count != len(rows):
+            raise RuntimeError("Not every pending review received a sentiment classification.")
+
+    def lces_reviews(self, movie_id, offset=0, limit=1000):
+        return self._call("GET", "movie_audience_reviews", {
+            "movie_id": f"eq.{int(movie_id)}",
+            "sentiment": "not.is.null",
+            "select": "sentiment,author_rating",
+            "order": "collected_at.asc",
+            "offset": str(max(0, int(offset))),
+            "limit": str(max(1, min(int(limit), 1000))),
+        })
+
+    def lces_rating_snapshots(self, movie_id, since):
+        return self._call("GET", "movie_rating_snapshots", {
+            "movie_id": f"eq.{int(movie_id)}",
+            "captured_on": f"gte.{since}",
+            "select": "captured_on,vote_average,vote_count",
+            "order": "captured_on.asc",
+            "limit": "1000",
+        })
+
+    def save_lces_audience_score(self, movie_id, audience, result):
+        confidence = result["confidence"]
+        self._call("PATCH", "cinematic_scores", {
+            "movie_id": f"eq.{int(movie_id)}",
+            "is_published": "eq.true",
+        }, {
+            "audience": round(float(audience), 1),
+            "audience_provisional": confidence["provisional"],
+            "audience_confidence_status": confidence["status"],
+            "audience_confidence_details": {
+                **confidence,
+                "components": result["components"],
+                "agreement": result["agreement"],
+            },
+            "audience_updated_at": datetime.now(timezone.utc).isoformat(),
+        })
+
+    def mark_lces_audience_provisional(self, movie_id, details):
+        self._call("PATCH", "cinematic_scores", {
+            "movie_id": f"eq.{int(movie_id)}",
+            "is_published": "eq.true",
+        }, {
+            "audience_provisional": True,
+            "audience_confidence_status": "provisional",
+            "audience_confidence_details": details,
+        })
+
     def finish_movie_index_job(self, movie_id, status, error=None, embedding=None,
                                embedding_model=None, embedding_hash=None):
         if status not in ("indexed", "failed"):

@@ -116,7 +116,7 @@ export default function({data, parentElement, setTriggerValue}) {
     el.onclick = () => setTriggerValue('action', {type, id});
     return el;
   };
-  const image = (parent, src, alt) => { const el = add(parent, 'img'); el.loading = 'lazy'; el.src = src; el.alt = alt; };
+  const image = (parent, src, alt) => { const el = add(parent, 'img'); el.loading = 'lazy'; el.decoding = 'async'; el.src = src; el.alt = alt; };
   for (const item of data.items) {
     if (data.people) {
       const el = button(root, 'person', null, 'actor', item.id);
@@ -130,7 +130,7 @@ export default function({data, parentElement, setTriggerValue}) {
     image(open, item.image, 'Poster of ' + item.title);
     add(open, 'span', 'name', item.title);
     const meta = add(card, 'div', 'meta', item.meta + ' ');
-    if (item.rating) add(meta, 'b', '', '★ ' + item.rating + ' ' + item.source);
+    if (item.rating) add(meta, 'b', '', 'IMDb ' + Number(item.rating).toFixed(1) + '/10');
     if (item.score) add(meta, 'span', 'leep', ' · LEEP ' + item.score);
     if (item.reason) add(card, 'div', 'reason', item.reason);
     if (item.story) add(card, 'div', 'story', item.story);
@@ -182,7 +182,36 @@ export default function({data, setStateValue}) {
 }
 """
 
+GATE_CSS = """
+.lazy {display:flex; gap:16px; overflow:hidden; min-height:330px; padding:4px 0;}
+.lazy i {flex:0 0 170px; height:320px; border-radius:10px; background:linear-gradient(100deg,rgba(128,128,128,.14) 30%,rgba(128,128,128,.26) 50%,rgba(128,128,128,.14) 70%);
+         background-size:200% 100%; animation:sheen 1.4s linear infinite;}
+@keyframes sheen {to {background-position:-200% 0;}}
+@media (prefers-reduced-motion:reduce) {.lazy i {animation:none;}}
+"""
+
+GATE_JS = """
+export default function({parentElement, setTriggerValue}) {
+  let box = parentElement.querySelector('.lazy');
+  if (box) return;
+  box = document.createElement('div');
+  box.className = 'lazy';
+  box.setAttribute('aria-busy', 'true');
+  for (let i = 0; i < 8; i++) box.appendChild(document.createElement('i'));
+  parentElement.appendChild(box);
+  // Ask for the section a little before it scrolls into view, and only once.
+  const watcher = new IntersectionObserver((entries) => {
+    if (entries.some((entry) => entry.isIntersecting)) {
+      watcher.disconnect();
+      setTriggerValue('visible', true);
+    }
+  }, {rootMargin: '500px 0px'});
+  watcher.observe(box);
+}
+"""
+
 _grid = st.components.v2.component("cinematch_grid", css=GRID_CSS, js=GRID_JS)
+_gate = st.components.v2.component("leep_gate", css=GATE_CSS, js=GATE_JS)
 _store = st.components.v2.component("cinematch_store", js=STORE_JS)
 
 
@@ -200,3 +229,8 @@ def store(write, on_load, owner=""):
         on_load(st.session_state["store"].saved)
 
     _store(key="store", data={"write": write, "owner": owner}, on_saved_change=loaded)
+
+
+def lazy_gate(key, on_visible):
+    """A loading placeholder that tells the app when it is close to the screen."""
+    _gate(key=key, data={}, on_visible_change=on_visible)

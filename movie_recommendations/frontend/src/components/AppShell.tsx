@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { Link, NavLink, Outlet, useLocation } from 'react-router-dom'
 import { useAuth0 } from '@auth0/auth0-react'
 import { useAppData } from '../api-context'
@@ -28,6 +28,8 @@ const mobileLinks = mainLinks.filter((item) =>
   ['/', '/trending', '/for-you', '/by-actor', '/liked-movies'].includes(item.to),
 )
 
+const capsuleLinks = mainLinks.slice(0, 5)
+
 function NavigationLink({
   to,
   label,
@@ -54,6 +56,61 @@ function NavigationLink({
   )
 }
 
+function CapsuleNavigation() {
+  const { pathname } = useLocation()
+  const navRef = useRef<HTMLElement>(null)
+  const previousPath = useRef(pathname)
+  const [indicator, setIndicator] = useState({ x: 0, width: 0, visible: false })
+  const [switching, setSwitching] = useState(false)
+
+  useLayoutEffect(() => {
+    const nav = navRef.current
+    if (!nav) return
+    const active = nav.querySelector<HTMLElement>('[aria-current="page"]')
+    if (!active) {
+      setIndicator((current) => ({ ...current, visible: false }))
+      return
+    }
+
+    const measure = () => setIndicator({
+      x: active.offsetLeft,
+      width: active.offsetWidth,
+      visible: true,
+    })
+    measure()
+    const changed = previousPath.current !== pathname
+    previousPath.current = pathname
+    let timer: number | undefined
+    if (changed) {
+      setSwitching(true)
+      timer = window.setTimeout(() => setSwitching(false), 440)
+    }
+    const observer = new ResizeObserver(measure)
+    observer.observe(nav)
+    return () => {
+      observer.disconnect()
+      if (timer !== undefined) window.clearTimeout(timer)
+    }
+  }, [pathname])
+
+  return (
+    <nav className={`capsule-nav${switching ? ' is-switching' : ''}`} aria-label="Primary navigation" ref={navRef}>
+      <span
+        className="capsule-indicator"
+        aria-hidden="true"
+        style={{
+          left: `${indicator.x}px`,
+          width: `${indicator.width}px`,
+          opacity: indicator.visible ? 1 : 0,
+        }}
+      />
+      {capsuleLinks.map((item) => (
+        <NavigationLink key={item.to} {...item} />
+      ))}
+    </nav>
+  )
+}
+
 export default function AppShell({
   theme,
   toggleTheme,
@@ -71,6 +128,7 @@ export default function AppShell({
 
   return (
     <div className={`app-shell theme-${theme}`}>
+      <CapsuleNavigation />
       {menuOpen && (
         <button
           className="drawer-backdrop"
@@ -148,6 +206,20 @@ export default function AppShell({
         <main className="page-content" key={location.pathname}>
           <Outlet />
         </main>
+        <footer className="site-footer">
+          <p>© 2026 LEEP. All Rights Reserved.</p>
+          <div className="footer-social-links">
+            <a href="https://github.com/tushar979/CineMatch" target="_blank" rel="noopener noreferrer">
+              <Icon name="github" />
+              <span>GitHub</span>
+            </a>
+            <span className="footer-social-unconfigured" title="Official Instagram profile URL has not been configured.">
+              <Icon name="instagram" />
+              <span>Instagram · profile not configured</span>
+            </span>
+          </div>
+          <p>Made with &lt;3 by LEEP.</p>
+        </footer>
       </div>
 
       <nav className="mobile-nav" aria-label="Quick navigation">

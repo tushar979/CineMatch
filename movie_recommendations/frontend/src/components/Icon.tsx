@@ -22,6 +22,8 @@ export type IconName =
   | 'image-off'
   | 'play'
   | 'check'
+  | 'github'
+  | 'instagram'
 
 const shapes: Record<IconName, ReactNode> = {
   home: <>
@@ -84,6 +86,14 @@ const shapes: Record<IconName, ReactNode> = {
   </>,
   play: <path d="m8 5 12 7-12 7V5Z" />,
   check: <path d="m20 6-11 11-5-5" />,
+  github: <>
+    <path d="M9 19c-4.3 1.4-4.3-2.5-6-3m12 6v-3.9a3.4 3.4 0 0 0-.9-2.7c3-.3 6.1-1.5 6.1-6.7a5.2 5.2 0 0 0-1.4-3.6 4.8 4.8 0 0 0-.1-3.6s-1.2-.4-3.8 1.4a13.2 13.2 0 0 0-6.9 0C5.4 1.1 4.2 1.5 4.2 1.5a4.8 4.8 0 0 0-.1 3.6 5.2 5.2 0 0 0-1.4 3.6c0 5.2 3.1 6.4 6.1 6.7a3.4 3.4 0 0 0-.9 2.7V22" />
+  </>,
+  instagram: <>
+    <rect x="3" y="3" width="18" height="18" rx="5" />
+    <circle cx="12" cy="12" r="4" />
+    <circle cx="17.5" cy="6.5" r=".75" fill="currentColor" stroke="none" />
+  </>,
 }
 
 export default function Icon({

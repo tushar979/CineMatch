@@ -121,18 +121,55 @@ function AppRoutes({ theme, toggleTheme }: { theme: Theme; toggleTheme: () => vo
 
 function AuthenticatedApp({ theme, toggleTheme }: { theme: Theme; toggleTheme: () => void }) {
   const { isLoading, isAuthenticated, error, loginWithRedirect } = useAuth0()
+  const [callbackError] = useState(() => {
+    const searchParams = new URLSearchParams(window.location.search)
+    const code = searchParams.get('error')
+    return code ? { code, description: searchParams.get('error_description') } : null
+  })
+  const [retryError, setRetryError] = useState('')
+  const [retryStarted, setRetryStarted] = useState(false)
 
   useEffect(() => {
-    if (!isLoading && !isAuthenticated && !error) {
+    if (!isLoading && !isAuthenticated && !error && !callbackError && !retryStarted) {
       void loginWithRedirect()
     }
-  }, [error, isAuthenticated, isLoading, loginWithRedirect])
+  }, [callbackError, error, isAuthenticated, isLoading, loginWithRedirect, retryStarted])
 
-  if (isLoading || (!isAuthenticated && !error)) {
+  const retryLogin = async () => {
+    setRetryError('')
+    setRetryStarted(true)
+    const url = new URL(window.location.href)
+    for (const key of ['error', 'error_description', 'error_uri', 'state', 'iss', 'code', 'session_state']) {
+      url.searchParams.delete(key)
+    }
+    window.history.replaceState(
+      window.history.state,
+      document.title,
+      `${url.pathname}${url.search}${url.hash}`,
+    )
+    try {
+      await loginWithRedirect()
+    } catch (retryFailure: unknown) {
+      setRetryError(retryFailure instanceof Error ? retryFailure.message : 'Unable to restart sign-in.')
+    }
+  }
+
+  if (isLoading) {
     return <div className="auth-loading" role="status">Connecting to Leep…</div>
   }
-  if (error) {
-    return <div className="auth-loading"><p className="error-message">Sign in failed: {error.message}</p></div>
+  if (callbackError || error) {
+    return (
+      <main className="auth-loading">
+        <p className="error-message">
+          Sign in failed: {callbackError?.description || error?.message || callbackError?.code}
+        </p>
+        {retryError && <p className="error-message" role="alert">{retryError}</p>}
+        <button type="button" onClick={() => void retryLogin()}>Try again</button>
+      </main>
+    )
+  }
+  if (!isAuthenticated) {
+    return <div className="auth-loading" role="status">Connecting to Leep…</div>
   }
   return (
     <AppDataProvider>
@@ -145,7 +182,7 @@ function AuthConfigurationRequired() {
   return (
     <main className="auth-loading">
       <h1>Finish local Auth0 setup</h1>
-      <p>Set VITE_AUTH0_DOMAIN, VITE_AUTH0_CLIENT_ID and VITE_AUTH0_AUDIENCE in frontend/.env.local, then restart Vite.</p>
+      <p>Set VITE_AUTH0_DOMAIN and VITE_AUTH0_CLIENT_ID in frontend/.env.local, then restart Vite.</p>
     </main>
   )
 }
@@ -154,7 +191,7 @@ function App() {
   const [theme, setTheme] = useState<Theme>(readTheme)
   const domain = import.meta.env.VITE_AUTH0_DOMAIN
   const clientId = import.meta.env.VITE_AUTH0_CLIENT_ID
-  const audience = import.meta.env.VITE_AUTH0_AUDIENCE
+  const audience = import.meta.env.VITE_AUTH0_AUDIENCE?.trim()
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme
@@ -167,15 +204,15 @@ function App() {
 
   const toggleTheme = () => setTheme((current) => (current === 'dark' ? 'light' : 'dark'))
 
-  if (!domain || !clientId || !audience) return <AuthConfigurationRequired />
+  if (!domain || !clientId) return <AuthConfigurationRequired />
   return (
     <Auth0Provider
       domain={domain}
       clientId={clientId}
       authorizationParams={{
         redirect_uri: window.location.origin,
-        audience,
-        scope: 'openid profile email',
+        scope: audience ? 'openid profile email read:leep' : 'openid profile email',
+        ...(audience ? { audience } : {}),
       }}
       cacheLocation="memory"
       useRefreshTokens

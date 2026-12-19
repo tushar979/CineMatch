@@ -35,9 +35,9 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
   })
 
   const request = useCallback<ApiRequest>(async (path, init = {}) => {
-    const audience = import.meta.env.VITE_AUTH0_AUDIENCE
+    const audience = import.meta.env.VITE_AUTH0_AUDIENCE?.trim()
     const token = await getAccessTokenSilently({
-      authorizationParams: audience ? { audience } : undefined,
+      authorizationParams: audience ? { audience, scope: 'read:leep' } : undefined,
     })
     const apiBase = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '')
     const headers = new Headers(init.headers)
@@ -132,6 +132,7 @@ export function AppDataProvider({ children }: { children: React.ReactNode }) {
       {children}
       {selectedMovie && (
         <MovieDetailsDialog
+          key={selectedMovie.id}
           movie={selectedMovie}
           onClose={() => setSelectedMovie(null)}
           onOpen={setSelectedMovie}

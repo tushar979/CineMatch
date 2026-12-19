@@ -53,9 +53,9 @@ def thresholds(db):
 def _keyword(key, name):
     try:
         for found in tmdb._get(key, "/search/keyword", query=name)["results"]:
-            if found["name"].lower() == name:
+            if str(found.get("name", "")).lower() == name:
                 return found["id"]
-    except RuntimeError:
+    except (RuntimeError, KeyError):
         pass
     return None
 

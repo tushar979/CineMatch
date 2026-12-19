@@ -6,6 +6,8 @@ from datetime import date
 
 import streamlit as st
 
+import scores as scoring
+
 
 @st.cache_data(ttl=300, show_spinner=False)
 def _read(_db, table, query):
@@ -81,6 +83,125 @@ def scores(db):
     rows = _rows(db, "cinematic_scores", select="final_score,explanation,audience_provisional,movies(app_id)", is_published="eq.true")
     return {r["movies"]["app_id"]: {"final": float(r["final_score"]), "explanation": r.get("explanation") or "",
                                     "provisional": bool(r.get("audience_provisional"))} for r in rows if r.get("movies")}
+
+
+def score_for_movie(db, app_id):
+    """Fetch one stored, published LCES result instead of loading the score catalogue."""
+    if not db:
+        return None
+    base_params = {
+        "movies.app_id": f"eq.{app_id}",
+        "is_published": "eq.true",
+        "limit": "1",
+    }
+    try:
+        rows = db.select("cinematic_scores", {
+            "select": (
+                "final_score,story,direction,cinematography,acting,originality,audience,impact,"
+                "explanation,audience_provisional,audience_confidence_status,"
+                "audience_confidence_details,movies!inner(app_id)"
+            ),
+            **base_params,
+        })
+    except RuntimeError:
+        # Older deployments may not have the optional LCES confidence columns yet.
+        rows = db.select("cinematic_scores", {
+            "select": (
+                "final_score,story,direction,cinematography,acting,originality,audience,impact,"
+                "explanation,audience_provisional,movies!inner(app_id)"
+            ),
+            **base_params,
+        })
+    if not rows:
+        return None
+    row = rows[0]
+    final = row.get("final_score")
+    parameters = {
+        key: float(row[key])
+        for key in ("story", "direction", "cinematography", "acting", "originality", "audience", "impact")
+        if row.get(key) is not None
+    }
+    provisional_flag = bool(row.get("audience_provisional"))
+    confidence_status = row.get("audience_confidence_status") or (
+        "provisional" if provisional_flag else "established"
+    )
+    return {
+        "final": float(final) if final is not None else None,
+        "classification": scoring.classify(float(final)) if final is not None else None,
+        "parameters": parameters,
+        "explanation": row.get("explanation") or "",
+        "provisional": provisional_flag or confidence_status == "provisional",
+        "audience_confidence": confidence_status,
+        "audience_confidence_details": row.get("audience_confidence_details") or {},
+    }
+
+
+def discovery_filter_metadata(db, app_ids):
+    """Return stored score, Hidden Gems, and collected review-volume data for a movie batch."""
+    if not db or not app_ids:
+        return {}
+
+    app_ids = list(dict.fromkeys(app_ids))
+    movie_filter = f"in.({','.join(app_ids)})"
+    result = {}
+
+    score_rows = db.select("cinematic_scores", {
+        "select": "final_score,movies!inner(app_id)",
+        "movies.app_id": movie_filter,
+        "is_published": "eq.true",
+    })
+    for row in score_rows:
+        movie = row.get("movies") or {}
+        if movie.get("app_id") and row.get("final_score") is not None:
+            result.setdefault(movie["app_id"], {})["leep_score"] = float(row["final_score"])
+
+    gem_rows = db.select("hidden_gems", {
+        "select": "movies!inner(app_id)",
+        "movies.app_id": movie_filter,
+        "is_published": "eq.true",
+    })
+    for row in gem_rows:
+        movie = row.get("movies") or {}
+        if movie.get("app_id"):
+            result.setdefault(movie["app_id"], {})["hidden_gem"] = True
+
+    movie_rows = db.select("movies", {
+        "select": "id,app_id",
+        "app_id": movie_filter,
+    })
+    database_ids = {
+        row["id"]: row["app_id"]
+        for row in movie_rows
+        if row.get("id") is not None and row.get("app_id")
+    }
+    if not database_ids:
+        return result
+
+    counts = {}
+    offset = 0
+    page_size = 1000
+    try:
+        while True:
+            reviews = db.select("movie_audience_reviews", {
+                "select": "movie_id",
+                "movie_id": f"in.({','.join(str(movie_id) for movie_id in database_ids)})",
+                "offset": str(offset),
+                "limit": str(page_size),
+            })
+            for review in reviews:
+                counts[review["movie_id"]] = counts.get(review["movie_id"], 0) + 1
+            if len(reviews) < page_size:
+                break
+            offset += page_size
+    except RuntimeError:
+        # Older deployments may not have the optional LCES review table yet.
+        return result
+
+    for movie_id, count in counts.items():
+        app_id = database_ids.get(movie_id)
+        if app_id:
+            result.setdefault(app_id, {})["review_count"] = count
+    return result
 
 
 def clear():

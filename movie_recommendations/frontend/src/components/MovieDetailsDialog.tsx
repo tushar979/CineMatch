@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useAppData } from '../api-context'
 import Icon from './Icon'
-import type { Movie, MovieDetails } from '../types'
+import type { LeepScore, Movie, MovieDetails } from '../types'
 
 export default function MovieDetailsDialog({ movie, onClose, onOpen }: {
   movie: Movie
@@ -10,15 +10,27 @@ export default function MovieDetailsDialog({ movie, onClose, onOpen }: {
 }) {
   const { request, library, toggleLibrary } = useAppData()
   const [details, setDetails] = useState<MovieDetails | null>(null)
+  const [score, setScore] = useState<LeepScore | null>(movie.score || null)
+  const [scoreError, setScoreError] = useState('')
   const [error, setError] = useState('')
   const [playing, setPlaying] = useState(false)
+  const [today] = useState(() => new Date().toISOString().slice(0, 10))
 
   useEffect(() => {
     let active = true
-    request<MovieDetails>(`/api/movies/${encodeURIComponent(movie.id)}/details`)
+    const controller = new AbortController()
+    request<MovieDetails>(`/api/movies/${encodeURIComponent(movie.id)}/details`, { signal: controller.signal })
       .then((result) => { if (active) setDetails(result) })
       .catch((reason: unknown) => { if (active) setError(reason instanceof Error ? reason.message : 'Movie details are unavailable.') })
-    return () => { active = false }
+    request<{ score: LeepScore | null }>(`/api/movies/${encodeURIComponent(movie.id)}/score`, { signal: controller.signal })
+      .then((result) => { if (active) { setScore(result.score); setScoreError('') } })
+      .catch((reason: unknown) => {
+        if (active) {
+          setScore(null)
+          setScoreError(reason instanceof Error ? reason.message : 'LEEP score is temporarily unavailable.')
+        }
+      })
+    return () => { active = false; controller.abort() }
   }, [movie.id, request])
 
   useEffect(() => {
@@ -55,8 +67,21 @@ export default function MovieDetailsDialog({ movie, onClose, onOpen }: {
               <p>{movie.story || 'No description available.'}</p>
               {movie.badges?.editors_choice && <p className="detail-badge"><Icon name="star" size={18} /> Editor's Choice</p>}
               {movie.badges?.hidden_gem && <p className="detail-badge"><Icon name="gem" size={18} /> Hidden Gem</p>}
-              {movie.score && <p className="detail-badge">LEEP score: {movie.score.final}/100</p>}
-              {movie.score?.explanation && <p>{movie.score.explanation}</p>}
+              {score && score.final != null && (
+                <p className="detail-badge">
+                  LEEP score: {score.final}/100{score.classification ? ` · ${score.classification}` : ''}
+                  {score.provisional ? ' · Provisional audience data' : ''}
+                </p>
+              )}
+              {scoreError && <p className="error-message" role="alert">{scoreError}</p>}
+              {score?.explanation && <p>{score.explanation}</p>}
+              {score && Object.keys(score.parameters || {}).length > 0 && (
+                <p className="muted-copy">
+                  {Object.entries(score.parameters)
+                    .map(([key, value]) => `${key.charAt(0).toUpperCase() + key.slice(1)} ${value}/10`)
+                    .join(' · ')}
+                </p>
+              )}
               <div className="detail-actions">
                 <button
                   className="detail-like-button"
@@ -68,7 +93,7 @@ export default function MovieDetailsDialog({ movie, onClose, onOpen }: {
                   <Icon name="heart" size={18} filled={Boolean(library.liked[movie.id])} />
                   {library.liked[movie.id] ? 'Liked' : 'Like'}
                 </button>
-                {!(movie.status === 'unconfirmed' || movie.date && movie.date > new Date().toISOString().slice(0, 10)) && (
+                {!(movie.status === 'unconfirmed' || (movie.date && movie.date > today)) && (
                   <button type="button" onClick={() => toggleLibrary('watched', movie)} aria-pressed={Boolean(library.watched[movie.id])}>
                     {library.watched[movie.id] && <Icon name="check" size={18} />}
                     {library.watched[movie.id] ? 'Watched' : 'Mark as watched'}
