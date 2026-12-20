@@ -1,8 +1,9 @@
 import { lazy, Suspense, useEffect, useState } from 'react'
-import { Auth0Provider, useAuth0 } from '@auth0/auth0-react'
-import { BrowserRouter, Route, Routes, useLocation } from 'react-router-dom'
+import type { Session } from '@supabase/supabase-js'
+import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import { AppDataProvider, useAppData } from './api-context'
 import AppShell from './components/AppShell'
+import { isSupabaseConfigured, supabase } from './supabase'
 import './App.css'
 
 type Theme = 'dark' | 'light'
@@ -12,6 +13,12 @@ const DiscoveryPage = lazy(() => import('./pages/DiscoveryPage'))
 const EditorialPage = lazy(() => import('./pages/EditorialPage'))
 const AdminPage = lazy(() => import('./pages/AdminPage'))
 const AccountPage = lazy(() => import('./pages/AccountPage'))
+const PreferencesPage = lazy(() => import('./pages/PreferencesPage'))
+const OnboardingPage = lazy(() => import('./pages/OnboardingPage'))
+const LoginPage = lazy(() => import('./pages/LoginPage'))
+const SignupPage = lazy(() => import('./pages/SignupPage'))
+const ForgotPasswordPage = lazy(() => import('./pages/ForgotPasswordPage'))
+const ResetPasswordPage = lazy(() => import('./pages/ResetPasswordPage'))
 const NotFoundPage = lazy(() => import('./pages/NotFoundPage'))
 
 function systemTheme(): Theme {
@@ -40,7 +47,7 @@ function ScrollToTop() {
 }
 
 function AppRoutes({ theme, toggleTheme }: { theme: Theme; toggleTheme: () => void }) {
-  const { profile, profileError, syncError } = useAppData()
+  const { profile, profileLoading, profileError, syncError } = useAppData()
 
   const activeProfile = profile || {
     id: '',
@@ -48,150 +55,157 @@ function AppRoutes({ theme, toggleTheme }: { theme: Theme; toggleTheme: () => vo
     storage_enabled: false,
     can_change_password: false,
     library: { liked: {}, watched: {}, reminders: {} },
-    industries: ['All', 'Bollywood', 'South Indian', 'Hollywood', 'Russian cinema', 'Korean cinema', 'Japanese cinema'],
+    industries: [
+      'All',
+      'Hindi (Bollywood)',
+      'Telugu',
+      'Tamil',
+      'Malayalam',
+      'Kannada',
+      'Marathi',
+      'Bengali',
+      'Punjabi',
+      'Gujarati',
+      'Hollywood',
+      'Korean',
+      'Japanese',
+      'Russian',
+      'World Cinema',
+    ],
   }
 
+  const needsOnboarding = Boolean(
+    !profileLoading
+    && profile
+    && profile.storage_enabled
+    && profile.profile_schema_ready !== false
+    && (!profile.profile || !profile.profile.preferred_industries?.length),
+  )
+
   return (
-    <BrowserRouter>
+    <>
       <ScrollToTop />
       {(syncError || profileError) && (
         <div className="sync-notice" role="status">{syncError || profileError}</div>
       )}
-      <Routes>
-        <Route element={<AppShell theme={theme} toggleTheme={toggleTheme} profile={activeProfile} />}>
+      {profileLoading ? (
+        <div className="auth-loading" role="status">Loading your Leep profile…</div>
+      ) : needsOnboarding ? (
+        <Routes>
           <Route
-            index
+            path="/onboarding"
             element={
-              <Suspense fallback={<div className="route-loading" aria-label="Loading page" />}>
-                <HomePage />
+              <Suspense fallback={<div className="route-loading" aria-label="Loading onboarding" />}>
+                <OnboardingPage />
               </Suspense>
             }
           />
-          {(['trending', 'for-you', 'by-actor', 'by-description', 'upcoming', 'liked-movies'] as const).map((page) => (
+          <Route
+            path="/reset-password"
+            element={
+              <Suspense fallback={<div className="route-loading" aria-label="Loading page" />}>
+                <ResetPasswordPage />
+              </Suspense>
+            }
+          />
+          <Route path="*" element={<Navigate to="/onboarding" replace />} />
+        </Routes>
+      ) : (
+        <Routes>
+          <Route element={<AppShell theme={theme} toggleTheme={toggleTheme} profile={activeProfile} />}>
             <Route
-              key={page}
-              path={page}
+              index
               element={
                 <Suspense fallback={<div className="route-loading" aria-label="Loading page" />}>
-                  <DiscoveryPage page={page} />
+                  <HomePage />
                 </Suspense>
               }
             />
-          ))}
-          {(['editors-choice', 'hidden-gems', 'collection'] as const).map((section) => (
+            {(['trending', 'for-you', 'by-actor', 'by-description', 'upcoming', 'liked-movies', 'family'] as const).map((page) => (
+              <Route
+                key={page}
+                path={page}
+                element={
+                  <Suspense fallback={<div className="route-loading" aria-label="Loading page" />}>
+                    <DiscoveryPage page={page} />
+                  </Suspense>
+                }
+              />
+            ))}
+            {(['editors-choice', 'hidden-gems', 'collection'] as const).map((section) => (
+              <Route
+                key={section}
+                path={section}
+                element={
+                  <Suspense fallback={<div className="route-loading" aria-label="Loading page" />}>
+                    <EditorialPage section={section} />
+                  </Suspense>
+                }
+              />
+            ))}
             <Route
-              key={section}
-              path={section}
+              path="admin"
               element={
                 <Suspense fallback={<div className="route-loading" aria-label="Loading page" />}>
-                  <EditorialPage section={section} />
+                  <AdminPage />
                 </Suspense>
               }
             />
-          ))}
-          <Route
-            path="admin"
-            element={
-              <Suspense fallback={<div className="route-loading" aria-label="Loading page" />}>
-                <AdminPage />
-              </Suspense>
-            }
-          />
-          <Route
-            path="account"
-            element={
-              <Suspense fallback={<div className="route-loading" aria-label="Loading page" />}>
-                <AccountPage />
-              </Suspense>
-            }
-          />
-          <Route
-            path="*"
-            element={
-              <Suspense fallback={<div className="route-loading" aria-label="Loading page" />}>
-                <NotFoundPage />
-              </Suspense>
-            }
-          />
-        </Route>
-      </Routes>
-    </BrowserRouter>
-  )
-}
-
-function AuthenticatedApp({ theme, toggleTheme }: { theme: Theme; toggleTheme: () => void }) {
-  const { isLoading, isAuthenticated, error, loginWithRedirect } = useAuth0()
-  const [callbackError] = useState(() => {
-    const searchParams = new URLSearchParams(window.location.search)
-    const code = searchParams.get('error')
-    return code ? { code, description: searchParams.get('error_description') } : null
-  })
-  const [retryError, setRetryError] = useState('')
-  const [retryStarted, setRetryStarted] = useState(false)
-
-  useEffect(() => {
-    if (!isLoading && !isAuthenticated && !error && !callbackError && !retryStarted) {
-      void loginWithRedirect()
-    }
-  }, [callbackError, error, isAuthenticated, isLoading, loginWithRedirect, retryStarted])
-
-  const retryLogin = async () => {
-    setRetryError('')
-    setRetryStarted(true)
-    const url = new URL(window.location.href)
-    for (const key of ['error', 'error_description', 'error_uri', 'state', 'iss', 'code', 'session_state']) {
-      url.searchParams.delete(key)
-    }
-    window.history.replaceState(
-      window.history.state,
-      document.title,
-      `${url.pathname}${url.search}${url.hash}`,
-    )
-    try {
-      await loginWithRedirect()
-    } catch (retryFailure: unknown) {
-      setRetryError(retryFailure instanceof Error ? retryFailure.message : 'Unable to restart sign-in.')
-    }
-  }
-
-  if (isLoading) {
-    return <div className="auth-loading" role="status">Connecting to Leep…</div>
-  }
-  if (callbackError || error) {
-    return (
-      <main className="auth-loading">
-        <p className="error-message">
-          Sign in failed: {callbackError?.description || error?.message || callbackError?.code}
-        </p>
-        {retryError && <p className="error-message" role="alert">{retryError}</p>}
-        <button type="button" onClick={() => void retryLogin()}>Try again</button>
-      </main>
-    )
-  }
-  if (!isAuthenticated) {
-    return <div className="auth-loading" role="status">Connecting to Leep…</div>
-  }
-  return (
-    <AppDataProvider>
-      <AppRoutes theme={theme} toggleTheme={toggleTheme} />
-    </AppDataProvider>
+            <Route
+              path="account"
+              element={
+                <Suspense fallback={<div className="route-loading" aria-label="Loading page" />}>
+                  <AccountPage />
+                </Suspense>
+              }
+            />
+            <Route
+              path="preferences"
+              element={
+                <Suspense fallback={<div className="route-loading" aria-label="Loading page" />}>
+                  <PreferencesPage />
+                </Suspense>
+              }
+            />
+            <Route
+              path="reset-password"
+              element={
+                <Suspense fallback={<div className="route-loading" aria-label="Loading page" />}>
+                  <ResetPasswordPage />
+                </Suspense>
+              }
+            />
+            <Route path="login" element={<Navigate to="/" replace />} />
+            <Route path="signup" element={<Navigate to="/" replace />} />
+            <Route path="onboarding" element={<Navigate to="/" replace />} />
+            <Route
+              path="*"
+              element={
+                <Suspense fallback={<div className="route-loading" aria-label="Loading page" />}>
+                  <NotFoundPage />
+                </Suspense>
+              }
+            />
+          </Route>
+        </Routes>
+      )}
+    </>
   )
 }
 
 function AuthConfigurationRequired() {
   return (
     <main className="auth-loading">
-      <h1>Finish local Auth0 setup</h1>
-      <p>Set VITE_AUTH0_DOMAIN and VITE_AUTH0_CLIENT_ID in frontend/.env.local, then restart Vite.</p>
+      <h1>Finish local Supabase Auth setup</h1>
+      <p>Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in frontend/.env.local, then restart Vite.</p>
     </main>
   )
 }
 
 function App() {
   const [theme, setTheme] = useState<Theme>(readTheme)
-  const domain = import.meta.env.VITE_AUTH0_DOMAIN
-  const clientId = import.meta.env.VITE_AUTH0_CLIENT_ID
-  const audience = import.meta.env.VITE_AUTH0_AUDIENCE?.trim()
+  const [session, setSession] = useState<Session | null>(null)
+  const [authLoading, setAuthLoading] = useState(isSupabaseConfigured)
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme
@@ -202,23 +216,59 @@ function App() {
     }
   }, [theme])
 
-  const toggleTheme = () => setTheme((current) => (current === 'dark' ? 'light' : 'dark'))
+  useEffect(() => {
+    if (!supabase) return
+    let mounted = true
+    supabase.auth.getSession().then(({ data }) => {
+      if (!mounted) return
+      setSession(data.session ?? null)
+      setAuthLoading(false)
+    })
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+      if (!mounted) return
+      setSession(nextSession ?? null)
+      setAuthLoading(false)
+    })
+    return () => {
+      mounted = false
+      subscription.unsubscribe()
+    }
+  }, [])
 
-  if (!domain || !clientId) return <AuthConfigurationRequired />
+  const toggleTheme = () => setTheme((current) => (current === 'dark' ? 'light' : 'dark'))
+  const signOut = async () => {
+    if (supabase) await supabase.auth.signOut()
+    setSession(null)
+  }
+
+  if (!isSupabaseConfigured) return <AuthConfigurationRequired />
+
+  if (authLoading) {
+    return <div className="auth-loading" role="status">Connecting to Leep…</div>
+  }
+
+  const isVerifiedSession = Boolean(
+    session?.user && (session.user.email_confirmed_at || session.user.app_metadata?.provider === 'google'),
+  )
+
   return (
-    <Auth0Provider
-      domain={domain}
-      clientId={clientId}
-      authorizationParams={{
-        redirect_uri: window.location.origin,
-        scope: audience ? 'openid profile email read:leep' : 'openid profile email',
-        ...(audience ? { audience } : {}),
-      }}
-      cacheLocation="memory"
-      useRefreshTokens
-    >
-      <AuthenticatedApp theme={theme} toggleTheme={toggleTheme} />
-    </Auth0Provider>
+    <BrowserRouter>
+      {!isVerifiedSession ? (
+        <Suspense fallback={<div className="route-loading" aria-label="Loading" />}>
+          <Routes>
+            <Route path="/login" element={<LoginPage />} />
+            <Route path="/signup" element={<SignupPage />} />
+            <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+            <Route path="/reset-password" element={<ResetPasswordPage />} />
+            <Route path="*" element={<Navigate to="/login" replace />} />
+          </Routes>
+        </Suspense>
+      ) : (
+        <AppDataProvider session={session} authLoading={authLoading} signOut={signOut}>
+          <AppRoutes theme={theme} toggleTheme={toggleTheme} />
+        </AppDataProvider>
+      )}
+    </BrowserRouter>
   )
 }
 

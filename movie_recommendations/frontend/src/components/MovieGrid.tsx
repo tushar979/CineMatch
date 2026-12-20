@@ -61,37 +61,57 @@ export default function MovieGrid({
     <div className={`movie-grid${carousel ? ' movie-rail' : ''}`}>
       {items.map(({ movie, reason, rating }) => {
         const liked = Boolean(library.liked[movie.id])
-        const reminded = Boolean(library.reminders[movie.id])
+        const wishlisted = Boolean(library.reminders[movie.id])
         const meta = upcoming
           ? releaseLabel(movie)
           : movie.year || 'Year unknown'
+        const leepScore = movie.score?.final
+        const isProvisional = Boolean(movie.score?.provisional)
         return (
           <article className="movie-card" key={movie.id}>
             <button className="movie-poster-button" type="button" onClick={() => onOpen(movie)} aria-label={`Open ${movie.title} details`}>
               <MoviePoster movie={movie} />
             </button>
-            <button
-              className={`movie-like${liked ? ' is-liked' : ''}`}
-              type="button"
-              onClick={() => toggleLibrary('liked', movie)}
-              aria-label={`${liked ? 'Remove from liked movies' : 'Add to liked movies'}: ${movie.title}`}
-              aria-pressed={liked}
-            ><Icon name="heart" size={20} filled={liked} /></button>
+            <div className="movie-card-poster-actions">
+              <button
+                className={`movie-watched${wishlisted ? ' is-watched' : ''}`}
+                type="button"
+                onClick={(event) => {
+                  event.stopPropagation()
+                  toggleLibrary('reminders', movie)
+                }}
+                aria-label={`${wishlisted ? 'Remove from wishlist' : 'Add to wishlist'}: ${movie.title}`}
+                aria-pressed={wishlisted}
+              ><Icon name="bookmark" size={18} filled={wishlisted} /></button>
+              <button
+                className={`movie-like${liked ? ' is-liked' : ''}`}
+                type="button"
+                onClick={(event) => {
+                  event.stopPropagation()
+                  toggleLibrary('liked', movie)
+                }}
+                aria-label={`${liked ? 'Remove from liked movies' : 'Add to liked movies'}: ${movie.title}`}
+                aria-pressed={liked}
+              ><Icon name="heart" size={18} filled={liked} /></button>
+            </div>
             <div className="movie-card-copy">
               <button className="movie-title-button" type="button" onClick={() => onOpen(movie)}>{movie.title}</button>
               <p className="movie-meta">
                 {meta}
                 {!upcoming && rating?.rating != null && <> · <strong>IMDb {Number(rating.rating).toFixed(1)}/10</strong></>}
+                {!upcoming && leepScore != null && (
+                  <> · <span className="leep-card-badge">LEEP {Math.round(leepScore)}{isProvisional ? ' (Provisional)' : ''}</span></>
+                )}
               </p>
               {reason && <p className="movie-reason">{reason}</p>}
               {upcoming && movie.story && <p className="movie-meta">{movie.story.length > 110 ? `${movie.story.slice(0, 107).trimEnd()}…` : movie.story}</p>}
               {upcoming && (
                 <button
                   type="button"
-                  className={`reminder-button${reminded ? ' is-saved' : ''}`}
+                  className={`reminder-button${wishlisted ? ' is-saved' : ''}`}
                   onClick={() => toggleLibrary('reminders', movie)}
-                  aria-pressed={reminded}
-                >{reminded && <Icon name="check" size={18} />} {reminded ? 'Reminder saved' : 'Remind me'}</button>
+                  aria-pressed={wishlisted}
+                >{wishlisted && <Icon name="check" size={18} />} {wishlisted ? 'In wishlist' : 'Add to wishlist'}</button>
               )}
             </div>
           </article>

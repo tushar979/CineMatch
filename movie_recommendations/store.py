@@ -99,19 +99,29 @@ def score_for_movie(db, app_id):
             "select": (
                 "final_score,story,direction,cinematography,acting,originality,audience,impact,"
                 "explanation,audience_provisional,audience_confidence_status,"
-                "audience_confidence_details,movies!inner(app_id)"
+                "audience_confidence_details,score_status,method_version,inputs_used,"
+                "critic_estimate,confidence_label,movies!inner(app_id)"
             ),
             **base_params,
         })
     except RuntimeError:
-        # Older deployments may not have the optional LCES confidence columns yet.
-        rows = db.select("cinematic_scores", {
-            "select": (
-                "final_score,story,direction,cinematography,acting,originality,audience,impact,"
-                "explanation,audience_provisional,movies!inner(app_id)"
-            ),
-            **base_params,
-        })
+        try:
+            rows = db.select("cinematic_scores", {
+                "select": (
+                    "final_score,story,direction,cinematography,acting,originality,audience,impact,"
+                    "explanation,audience_provisional,audience_confidence_status,"
+                    "audience_confidence_details,movies!inner(app_id)"
+                ),
+                **base_params,
+            })
+        except RuntimeError:
+            rows = db.select("cinematic_scores", {
+                "select": (
+                    "final_score,story,direction,cinematography,acting,originality,audience,impact,"
+                    "explanation,audience_provisional,movies!inner(app_id)"
+                ),
+                **base_params,
+            })
     if not rows:
         return None
     row = rows[0]
@@ -125,12 +135,19 @@ def score_for_movie(db, app_id):
     confidence_status = row.get("audience_confidence_status") or (
         "provisional" if provisional_flag else "established"
     )
+    score_status = row.get("score_status") or "Verified"
+    is_provisional = score_status == "Provisional" or provisional_flag or confidence_status == "provisional"
     return {
         "final": float(final) if final is not None else None,
-        "classification": scoring.classify(float(final)) if final is not None else None,
+        "classification": scoring.classify(float(final), status=score_status) if final is not None else None,
+        "status": score_status,
+        "method_version": row.get("method_version"),
+        "inputs_used": row.get("inputs_used") or {},
+        "critic_estimate": row.get("critic_estimate"),
+        "confidence": row.get("confidence_label") or confidence_status,
         "parameters": parameters,
         "explanation": row.get("explanation") or "",
-        "provisional": provisional_flag or confidence_status == "provisional",
+        "provisional": is_provisional,
         "audience_confidence": confidence_status,
         "audience_confidence_details": row.get("audience_confidence_details") or {},
     }
@@ -145,15 +162,25 @@ def discovery_filter_metadata(db, app_ids):
     movie_filter = f"in.({','.join(app_ids)})"
     result = {}
 
-    score_rows = db.select("cinematic_scores", {
-        "select": "final_score,movies!inner(app_id)",
-        "movies.app_id": movie_filter,
-        "is_published": "eq.true",
-    })
+    try:
+        score_rows = db.select("cinematic_scores", {
+            "select": "final_score,score_status,movies!inner(app_id)",
+            "movies.app_id": movie_filter,
+            "is_published": "eq.true",
+        })
+    except RuntimeError:
+        score_rows = db.select("cinematic_scores", {
+            "select": "final_score,movies!inner(app_id)",
+            "movies.app_id": movie_filter,
+            "is_published": "eq.true",
+        })
     for row in score_rows:
         movie = row.get("movies") or {}
         if movie.get("app_id") and row.get("final_score") is not None:
-            result.setdefault(movie["app_id"], {})["leep_score"] = float(row["final_score"])
+            entry = result.setdefault(movie["app_id"], {})
+            entry["leep_score"] = float(row["final_score"])
+            if row.get("score_status") == "Provisional":
+                entry["leep_status"] = "Provisional"
 
     gem_rows = db.select("hidden_gems", {
         "select": "movies!inner(app_id)",

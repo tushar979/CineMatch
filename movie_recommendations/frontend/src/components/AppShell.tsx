@@ -1,34 +1,30 @@
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Link, NavLink, Outlet, useLocation } from 'react-router-dom'
-import { useAuth0 } from '@auth0/auth0-react'
 import { useAppData } from '../api-context'
+import { useRubberBandScroll } from '../hooks/useRubberBandScroll'
+import { getInitials, sanitizeAvatarUrl } from '../supabase'
 import BrandMark from './BrandMark'
+import BugReportDialog from './BugReportDialog'
 import Icon, { type IconName } from './Icon'
 import type { Profile } from '../types'
 
 type Theme = 'dark' | 'light'
 
-const mainLinks: { to: string; label: string; icon: IconName; end?: boolean }[] = [
+const capsuleLinks: { to: string; label: string; icon: IconName; end?: boolean }[] = [
   { to: '/', label: 'Home', icon: 'home', end: true },
   { to: '/trending', label: 'Trending', icon: 'flame' },
   { to: '/for-you', label: 'For You', icon: 'sparkles' },
   { to: '/by-actor', label: 'By Actor', icon: 'user' },
   { to: '/by-description', label: 'By Description', icon: 'search' },
+]
+
+const moreLinks: { to: string; label: string; icon: IconName }[] = [
   { to: '/upcoming', label: 'Upcoming', icon: 'calendar' },
   { to: '/liked-movies', label: 'Liked Movies', icon: 'heart' },
+  { to: '/editors-choice', label: "Editor's Choice", icon: 'star' },
+  { to: '/hidden-gems', label: 'Hidden Gems', icon: 'gem' },
+  { to: '/collection', label: 'Cinematic Vault', icon: 'archive' },
 ]
-
-const editorialLinks = [
-  { to: '/editors-choice', label: "Editor's Choice", icon: 'star' as const },
-  { to: '/hidden-gems', label: 'Hidden Gems', icon: 'gem' as const },
-  { to: '/collection', label: 'Cinematic Vault', icon: 'archive' as const },
-]
-
-const mobileLinks = mainLinks.filter((item) =>
-  ['/', '/trending', '/for-you', '/by-actor', '/liked-movies'].includes(item.to),
-)
-
-const capsuleLinks = mainLinks.slice(0, 5)
 
 function NavigationLink({
   to,
@@ -41,13 +37,13 @@ function NavigationLink({
   label: string
   icon?: IconName
   end?: boolean
-  onNavigate?: () => void
+  onNavigate?: (to: string) => void
 }) {
   return (
     <NavLink
       to={to}
       end={end}
-      onClick={onNavigate}
+      onClick={() => onNavigate?.(to)}
       className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
     >
       {icon && <span className="nav-icon"><Icon name={icon} /></span>}
@@ -56,17 +52,37 @@ function NavigationLink({
   )
 }
 
-function CapsuleNavigation() {
+function CapsuleNavigation({ onActiveClick }: { onActiveClick: () => void }) {
   const { pathname } = useLocation()
+  const wrapperRef = useRef<HTMLDivElement>(null)
   const navRef = useRef<HTMLElement>(null)
   const previousPath = useRef(pathname)
   const [indicator, setIndicator] = useState({ x: 0, width: 0, visible: false })
   const [switching, setSwitching] = useState(false)
+  const [moreOpen, setMoreOpen] = useState(false)
+  const isMoreActive = moreLinks.some((item) => item.to === pathname)
+
+  useEffect(() => {
+    const handleOutside = (event: MouseEvent) => {
+      if (wrapperRef.current && !wrapperRef.current.contains(event.target as Node)) {
+        setMoreOpen(false)
+      }
+    }
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setMoreOpen(false)
+    }
+    document.addEventListener('mousedown', handleOutside)
+    window.addEventListener('keydown', handleEscape)
+    return () => {
+      document.removeEventListener('mousedown', handleOutside)
+      window.removeEventListener('keydown', handleEscape)
+    }
+  }, [])
 
   useLayoutEffect(() => {
     const nav = navRef.current
     if (!nav) return
-    const active = nav.querySelector<HTMLElement>('[aria-current="page"]')
+    const active = nav.querySelector<HTMLElement>('[aria-current="page"], .more-toggle.active')
     if (!active) {
       setIndicator((current) => ({ ...current, visible: false }))
       return
@@ -94,20 +110,192 @@ function CapsuleNavigation() {
   }, [pathname])
 
   return (
-    <nav className={`capsule-nav${switching ? ' is-switching' : ''}`} aria-label="Primary navigation" ref={navRef}>
-      <span
-        className="capsule-indicator"
-        aria-hidden="true"
-        style={{
-          left: `${indicator.x}px`,
-          width: `${indicator.width}px`,
-          opacity: indicator.visible ? 1 : 0,
-        }}
-      />
-      {capsuleLinks.map((item) => (
-        <NavigationLink key={item.to} {...item} />
-      ))}
-    </nav>
+    <div className="capsule-wrapper" ref={wrapperRef}>
+      <nav className={`capsule-nav${switching ? ' is-switching' : ''}`} aria-label="Primary navigation" ref={navRef}>
+        <span
+          className="capsule-indicator"
+          aria-hidden="true"
+          style={{
+            left: `${indicator.x}px`,
+            width: `${indicator.width}px`,
+            opacity: indicator.visible ? 1 : 0,
+          }}
+        />
+        {capsuleLinks.map((item) => (
+          <NavigationLink
+            key={item.to}
+            {...item}
+            onNavigate={(to) => {
+              setMoreOpen(false)
+              if (pathname === to) onActiveClick()
+            }}
+          />
+        ))}
+        <button
+          type="button"
+          className={`nav-link more-toggle${isMoreActive ? ' active' : ''}`}
+          aria-expanded={moreOpen}
+          aria-haspopup="menu"
+          onClick={() => setMoreOpen((open) => !open)}
+        >
+          <span>More</span>
+          <Icon name="chevron-down" size={15} />
+        </button>
+      </nav>
+      {moreOpen && (
+        <div className="dropdown-menu more-menu" role="menu" aria-label="More pages">
+          {moreLinks.map((item) => (
+            <NavLink
+              key={item.to}
+              to={item.to}
+              role="menuitem"
+              onClick={() => {
+                setMoreOpen(false)
+                if (pathname === item.to) onActiveClick()
+              }}
+              className={({ isActive }) => `dropdown-item${isActive ? ' active' : ''}`}
+            >
+              <Icon name={item.icon} size={17} />
+              <span>{item.label}</span>
+            </NavLink>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+const mobileNavLinks: { to: string; label: string; ariaLabel?: string; icon: IconName; end?: boolean }[] = [
+  { to: '/', label: 'Home', icon: 'home', end: true },
+  { to: '/trending', label: 'Trending', icon: 'flame' },
+  { to: '/for-you', label: 'For You', icon: 'sparkles' },
+  { to: '/by-actor', label: 'By Actor', icon: 'user' },
+  { to: '/by-description', label: 'By Desc', ariaLabel: 'By Description', icon: 'search' },
+]
+
+function MobileBottomNavigation({ onActiveClick }: { onActiveClick: () => void }) {
+  const { pathname } = useLocation()
+  const wrapperRef = useRef<HTMLDivElement>(null)
+  const navRef = useRef<HTMLElement>(null)
+  const previousPath = useRef(pathname)
+  const [indicator, setIndicator] = useState({ x: 0, width: 0, visible: false })
+  const [switching, setSwitching] = useState(false)
+  const [moreOpen, setMoreOpen] = useState(false)
+  const isMoreActive = moreLinks.some((item) => item.to === pathname)
+
+  useEffect(() => {
+    setMoreOpen(false)
+  }, [pathname])
+
+  useEffect(() => {
+    const handleOutside = (event: MouseEvent) => {
+      if (wrapperRef.current && !wrapperRef.current.contains(event.target as Node)) {
+        setMoreOpen(false)
+      }
+    }
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setMoreOpen(false)
+    }
+    document.addEventListener('mousedown', handleOutside)
+    window.addEventListener('keydown', handleEscape)
+    return () => {
+      document.removeEventListener('mousedown', handleOutside)
+      window.removeEventListener('keydown', handleEscape)
+    }
+  }, [])
+
+  useLayoutEffect(() => {
+    const nav = navRef.current
+    if (!nav) return
+    const active = nav.querySelector<HTMLElement>('[aria-current="page"], .mobile-more-toggle.active')
+    if (!active) {
+      setIndicator((current) => ({ ...current, visible: false }))
+      return
+    }
+    const measure = () => setIndicator({
+      x: active.offsetLeft,
+      width: active.offsetWidth,
+      visible: true,
+    })
+    measure()
+    const changed = previousPath.current !== pathname
+    previousPath.current = pathname
+    let timer: number | undefined
+    if (changed) {
+      setSwitching(true)
+      timer = window.setTimeout(() => setSwitching(false), 420)
+    }
+    const observer = new ResizeObserver(measure)
+    observer.observe(nav)
+    return () => {
+      observer.disconnect()
+      if (timer !== undefined) window.clearTimeout(timer)
+    }
+  }, [pathname])
+
+  return (
+    <div className="mobile-bottom-nav-wrapper" ref={wrapperRef}>
+      {moreOpen && (
+        <div className="dropdown-menu mobile-more-menu" role="menu" aria-label="More pages">
+          {moreLinks.map((item) => (
+            <NavLink
+              key={item.to}
+              to={item.to}
+              role="menuitem"
+              onClick={() => {
+                setMoreOpen(false)
+                if (pathname === item.to) onActiveClick()
+              }}
+              className={({ isActive }) => `dropdown-item${isActive ? ' active' : ''}`}
+            >
+              <Icon name={item.icon} size={18} />
+              <span>{item.label}</span>
+            </NavLink>
+          ))}
+        </div>
+      )}
+      <nav
+        className={`mobile-bottom-nav${switching ? ' is-switching' : ''}`}
+        aria-label="Mobile primary navigation"
+        ref={navRef}
+      >
+        <span
+          className="mobile-nav-indicator"
+          aria-hidden="true"
+          style={{
+            transform: `translate3d(${indicator.x}px, 0, 0)`,
+            width: `${indicator.width}px`,
+            opacity: indicator.visible ? 1 : 0,
+          }}
+        />
+        {mobileNavLinks.map((item) => (
+          <NavLink
+            key={item.to}
+            to={item.to}
+            end={item.end}
+            aria-label={item.ariaLabel || item.label}
+            onClick={() => {
+              setMoreOpen(false)
+              if (pathname === item.to) onActiveClick()
+            }}
+            className={({ isActive }) => `mobile-nav-item${isActive ? ' active' : ''}`}
+          >
+            <Icon name={item.icon} size={18} />
+            <span>{item.label}</span>
+          </NavLink>
+        ))}
+        <button
+          type="button"
+          className={`mobile-nav-item mobile-more-toggle${isMoreActive ? ' active' : ''}`}
+          aria-expanded={moreOpen}
+          aria-haspopup="menu"
+          onClick={() => setMoreOpen((open) => !open)}
+        >
+          <Icon name="menu" size={18} />
+          <span>More</span>
+        </button>
+      </nav>
+    </div>
   )
 }
 
@@ -120,69 +308,55 @@ export default function AppShell({
   toggleTheme: () => void
   profile: Profile
 }) {
-  const [menuOpen, setMenuOpen] = useState(false)
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false)
+  const [bugDialogOpen, setBugDialogOpen] = useState(false)
+  const [avatarFailed, setAvatarFailed] = useState(false)
+  const profileMenuRef = useRef<HTMLDivElement>(null)
+  const rubberBandRef = useRef<HTMLDivElement>(null)
   const location = useLocation()
-  const { logout } = useAuth0()
-  const { industry, setIndustry } = useAppData()
-  const accountName = profile.name || profile.email || 'Account'
+  const { industry, setIndustry, signOut, pageResetKey, resetActiveSection } = useAppData()
+  const accountName = profile.profile?.full_name || profile.name || profile.email || 'Account'
+  const username = profile.profile?.username
+  const avatarUrl = !avatarFailed ? sanitizeAvatarUrl(profile.avatar_url || profile.profile?.avatar_url) : null
+  const initials = getInitials(accountName, profile.email)
+
+  useRubberBandScroll(rubberBandRef)
+
+  useEffect(() => {
+    const handleOutside = (event: MouseEvent) => {
+      if (profileMenuRef.current && !profileMenuRef.current.contains(event.target as Node)) {
+        setProfileMenuOpen(false)
+      }
+    }
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setProfileMenuOpen(false)
+    }
+    document.addEventListener('mousedown', handleOutside)
+    window.addEventListener('keydown', handleEscape)
+    return () => {
+      document.removeEventListener('mousedown', handleOutside)
+      window.removeEventListener('keydown', handleEscape)
+    }
+  }, [])
 
   return (
     <div className={`app-shell theme-${theme}`}>
-      <CapsuleNavigation />
-      {menuOpen && (
-        <button
-          className="drawer-backdrop"
-          type="button"
-          aria-label="Close navigation menu"
-          onClick={() => setMenuOpen(false)}
-        />
-      )}
-      <aside className={`sidebar${menuOpen ? ' menu-open' : ''}`} aria-label="Main navigation">
-        <Link className="brand-lockup" to="/" onClick={() => setMenuOpen(false)}>
+      <header className="topbar">
+        <Link
+          className="brand-lockup topbar-brand"
+          to="/"
+          aria-label="Leep home"
+          onClick={() => {
+            if (location.pathname === '/') resetActiveSection()
+          }}
+        >
           <BrandMark />
           <span>Leep</span>
         </Link>
-        <nav className="sidebar-nav">
-          <div className="nav-group-label">DISCOVER</div>
-          {mainLinks.map((item) => (
-            <NavigationLink key={item.to} {...item} onNavigate={() => setMenuOpen(false)} />
-          ))}
-          <div className="nav-group-label editorial-label">COLLECTIONS</div>
-          {editorialLinks.map((item) => (
-            <NavigationLink key={item.to} {...item} onNavigate={() => setMenuOpen(false)} />
-          ))}
-        </nav>
-        <div className="sidebar-footer">
-          <Link className="account-link" to="/account" onClick={() => setMenuOpen(false)}>
-            <span className="account-avatar" aria-hidden="true">{accountName.slice(0, 1).toUpperCase()}</span>
-            <span className="account-link-copy">{accountName}</span>
-          </Link>
-          {profile.role === 'admin' && (
-            <NavigationLink to="/admin" label="Administration" icon="settings" onNavigate={() => setMenuOpen(false)} />
-          )}
-          <button className="logout-button" type="button" onClick={() => void logout({ logoutParams: { returnTo: window.location.origin } })}>
-            <Icon name="log-out" />
-            Log out
-          </button>
-        </div>
-      </aside>
 
-      <div className="main-column">
-        <header className="topbar">
-          <button
-            className="icon-button mobile-menu-button"
-            type="button"
-            aria-label={menuOpen ? 'Close menu' : 'Open menu'}
-            aria-expanded={menuOpen}
-            onClick={() => setMenuOpen((open) => !open)}
-          >
-            <Icon name={menuOpen ? 'close' : 'menu'} />
-          </button>
-          <Link className="mobile-brand" to="/" aria-label="Leep home">
-            <BrandMark />
-            <span>Leep</span>
-          </Link>
-          <div className="topbar-spacer" />
+        <CapsuleNavigation onActiveClick={resetActiveSection} />
+
+        <div className="topbar-controls">
           <label className="industry-picker">
             <span className="sr-only">Film industry</span>
             <select value={industry} onChange={(event) => setIndustry(event.target.value)} aria-label="Film industry">
@@ -198,12 +372,89 @@ export default function AppShell({
             <Icon name={theme === 'dark' ? 'sun' : 'moon'} />
             <span className="theme-toggle-label">{theme === 'dark' ? 'Light' : 'Dark'}</span>
           </button>
-          <Link className="top-account" to="/account" aria-label={`Account: ${accountName}`}>
-            <Icon name="user" />
-          </Link>
-        </header>
+          <div className="profile-menu-container" ref={profileMenuRef}>
+            <button
+              className="top-account"
+              type="button"
+              aria-label={`Account menu: ${accountName}`}
+              aria-haspopup="menu"
+              aria-expanded={profileMenuOpen}
+              onClick={() => setProfileMenuOpen((open) => !open)}
+            >
+              {avatarUrl ? (
+                <img
+                  className="top-account-avatar"
+                  src={avatarUrl}
+                  alt={accountName}
+                  referrerPolicy="no-referrer"
+                  onError={() => setAvatarFailed(true)}
+                />
+              ) : (
+                <span className="top-account-initials" aria-hidden="true">{initials}</span>
+              )}
+            </button>
+            {profileMenuOpen && (
+              <div className="dropdown-menu profile-dropdown" role="menu" aria-label="Account menu">
+                <div className="dropdown-header">
+                  <strong>{accountName}</strong>
+                  {username && <span>@{username}</span>}
+                </div>
+                <div className="dropdown-industry-section">
+                  <label htmlFor="profile-industry-select">Industry</label>
+                  <select
+                    id="profile-industry-select"
+                    value={industry}
+                    onChange={(event) => {
+                      setIndustry(event.target.value)
+                      setProfileMenuOpen(false)
+                    }}
+                  >
+                    {(profile.industries || ['All']).map((item) => <option key={item}>{item}</option>)}
+                  </select>
+                </div>
+                <NavLink to="/account" role="menuitem" className="dropdown-item" onClick={() => setProfileMenuOpen(false)}>
+                  <Icon name="user" size={17} />
+                  <span>Profile</span>
+                </NavLink>
+                <NavLink to="/preferences" role="menuitem" className="dropdown-item" onClick={() => setProfileMenuOpen(false)}>
+                  <Icon name="sliders" size={17} />
+                  <span>Preferences</span>
+                </NavLink>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="dropdown-item"
+                  onClick={() => {
+                    setProfileMenuOpen(false)
+                    setBugDialogOpen(true)
+                  }}
+                >
+                  <Icon name="message-square" size={17} />
+                  <span>Report a bug</span>
+                </button>
+                {profile.role === 'admin' && (
+                  <NavLink to="/admin" role="menuitem" className="dropdown-item" onClick={() => setProfileMenuOpen(false)}>
+                    <Icon name="settings" size={17} />
+                    <span>Administration</span>
+                  </NavLink>
+                )}
+                <button
+                  className="dropdown-item dropdown-logout"
+                  type="button"
+                  role="menuitem"
+                  onClick={() => void signOut()}
+                >
+                  <Icon name="log-out" size={17} />
+                  <span>Log out</span>
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      </header>
 
-        <main className="page-content" key={location.pathname}>
+      <div className="main-column" ref={rubberBandRef}>
+        <main className="page-content" key={`${location.pathname}:${pageResetKey}`}>
           <Outlet />
         </main>
         <footer className="site-footer">
@@ -221,12 +472,17 @@ export default function AppShell({
           <p>Made with &lt;3 by LEEP.</p>
         </footer>
       </div>
-
-      <nav className="mobile-nav" aria-label="Quick navigation">
-        {mobileLinks.map((item) => (
-          <NavigationLink key={item.to} {...item} />
-        ))}
-      </nav>
+      <button
+        type="button"
+        className="floating-bug-button"
+        onClick={() => setBugDialogOpen(true)}
+        aria-label="Report a bug"
+      >
+        <Icon name="message-square" size={16} />
+        <span>Report a bug</span>
+      </button>
+      {bugDialogOpen && <BugReportDialog onClose={() => setBugDialogOpen(false)} />}
+      <MobileBottomNavigation onActiveClick={resetActiveSection} />
     </div>
   )
 }

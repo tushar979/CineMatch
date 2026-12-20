@@ -52,6 +52,122 @@ class Database:
                           prefer="resolution=merge-duplicates,return=representation")
         return rows[0]["role"] if rows else "user"
 
+    def get_profile(self, user_id):
+        """Return the user's profile fields and industry preferences, or None if onboarding is incomplete."""
+        row = None
+        try:
+            rows = self._call("GET", "profiles", {
+                "id": f"eq.{user_id}",
+                "select": "id,full_name,username,avatar_url,preferred_industries,default_industry",
+            })
+            if rows:
+                row = rows[0]
+        except RuntimeError:
+            row = None
+        if not row:
+            rows = self._call("GET", "users", {
+                "id": f"eq.{user_id}",
+                "select": "id,full_name,username,preferred_industries,default_industry",
+            })
+            if not rows:
+                return None
+            row = rows[0]
+        if not row.get("full_name") or not row.get("username"):
+            return None
+        return {
+            "full_name": row["full_name"],
+            "username": row["username"],
+            "avatar_url": row.get("avatar_url"),
+            "preferred_industries": list(row.get("preferred_industries") or []),
+            "default_industry": row.get("default_industry") or "All",
+        }
+
+    def username_available(self, username, exclude_user_id=None):
+        """Check case-insensitive username availability."""
+        escaped = username.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        target = username.lower()
+        for table in ("profiles", "users"):
+            try:
+                rows = self._call("GET", table, {
+                    "username": f"ilike.{escaped}",
+                    "select": "id,username",
+                    "limit": "10",
+                })
+                for row in rows:
+                    if (row.get("username") or "").lower() == target and row.get("id") != exclude_user_id:
+                        return False
+            except RuntimeError:
+                continue
+        return True
+
+    def save_profile(self, user_id, email, full_name, username, date_of_birth,
+                     preferred_industries=None, default_industry=None, avatar_url=None):
+        """Create or update the caller's profile; never accepts role or another user's ID."""
+        if not self.username_available(username, exclude_user_id=user_id):
+            raise ValueError("That username is already taken.")
+        now_iso = datetime.now(timezone.utc).isoformat()
+        row = {
+            "id": user_id,
+            "name": full_name,
+            "full_name": full_name,
+            "username": username,
+            "date_of_birth": date_of_birth,
+            "updated_at": now_iso,
+        }
+        if email:
+            row["email"] = email
+        if preferred_industries is not None:
+            row["preferred_industries"] = list(preferred_industries)
+        if default_industry is not None:
+            row["default_industry"] = default_industry
+        try:
+            self._call("POST", "users", params={"on_conflict": "id"},
+                       rows=row,
+                       prefer="resolution=merge-duplicates,return=minimal")
+        except RuntimeError:
+            if not self.username_available(username, exclude_user_id=user_id):
+                raise ValueError("That username is already taken.") from None
+            raise
+
+        profile_row = {
+            "id": user_id,
+            "full_name": full_name,
+            "username": username,
+            "date_of_birth": date_of_birth,
+            "updated_at": now_iso,
+        }
+        if avatar_url:
+            profile_row["avatar_url"] = avatar_url
+        if preferred_industries is not None:
+            profile_row["preferred_industries"] = list(preferred_industries)
+        if default_industry is not None:
+            profile_row["default_industry"] = default_industry
+        try:
+            self._call("POST", "profiles", params={"on_conflict": "id"},
+                       rows=profile_row,
+                       prefer="resolution=merge-duplicates,return=minimal")
+        except RuntimeError:
+            # profiles table may not be migrated yet; users row already persisted.
+            pass
+        return self.get_profile(user_id)
+
+    def save_preferences(self, user_id, preferred_industries=None, default_industry=None, avatar_url=None):
+        """Update the caller's preferred industries, default industry, and/or avatar."""
+        update = {"updated_at": datetime.now(timezone.utc).isoformat()}
+        if preferred_industries is not None:
+            update["preferred_industries"] = list(preferred_industries)
+        if default_industry is not None:
+            update["default_industry"] = default_industry
+        self._call("PATCH", "users", {"id": f"eq.{user_id}"}, update, "return=minimal")
+        profile_update = dict(update)
+        if avatar_url:
+            profile_update["avatar_url"] = avatar_url
+        try:
+            self._call("PATCH", "profiles", {"id": f"eq.{user_id}"}, profile_update, "return=minimal")
+        except RuntimeError:
+            pass
+        return self.get_profile(user_id)
+
     def load(self, user_id):
         mine = {"user_id": f"eq.{user_id}"}
         data = {name: {} for name in NAMES}
@@ -364,6 +480,45 @@ class Database:
             "audience_confidence_details": details,
         })
 
+    def save_provisional_leep(self, movie_id, payload):
+        """Persist an automatic Provisional LEEP score without overwriting Verified rows."""
+        params = payload.get("parameters") or {}
+        now_iso = datetime.now(timezone.utc).isoformat()
+        body = {
+            "movie_id": int(movie_id),
+            "story": params.get("story"),
+            "direction": params.get("direction"),
+            "cinematography": params.get("cinematography"),
+            "acting": params.get("acting"),
+            "originality": params.get("originality"),
+            "audience": params.get("audience"),
+            "impact": params.get("impact"),
+            "final_score": payload.get("final_score"),
+            "explanation": payload.get("explanation") or "",
+            "audience_provisional": True,
+            "audience_confidence_status": "provisional",
+            "method_version": payload.get("method_version"),
+            "score_status": "Provisional",
+            "inputs_used": payload.get("inputs_used") or {},
+            "critic_estimate": payload.get("critic_estimate"),
+            "confidence_label": payload.get("confidence") or "Unavailable",
+            "is_published": payload.get("final_score") is not None,
+            "updated_at": now_iso,
+        }
+        existing = self.select("cinematic_scores", {
+            "select": "movie_id,score_status",
+            "movie_id": f"eq.{int(movie_id)}",
+            "limit": "1",
+        })
+        if existing:
+            if existing[0].get("score_status") == "Verified":
+                return
+            self._call("PATCH", "cinematic_scores", {
+                "movie_id": f"eq.{int(movie_id)}",
+            }, {k: v for k, v in body.items() if k != "movie_id"})
+        else:
+            self._call("POST", "cinematic_scores", body=body)
+
     def finish_movie_index_job(self, movie_id, status, error=None, embedding=None,
                                embedding_model=None, embedding_hash=None):
         if status not in ("indexed", "failed"):
@@ -629,6 +784,27 @@ class Database:
     def movie_publish(self, user_id, movie_id, published):
         self._admin(user_id)
         self._call("PATCH", "movies", {"id": f"eq.{movie_id}"}, {"is_published": bool(published)})
+
+    def save_bug_report(self, report):
+        rows = self._call("POST", "bug_reports", rows=report, prefer="return=representation")
+        return rows[0] if rows else report
+
+    def list_bug_reports(self, user_id):
+        self._admin(user_id)
+        try:
+            return self._call("GET", "bug_reports", {
+                "select": "id,user_id,title,description,category,page_url,screen_size,status,created_at",
+                "order": "created_at.desc",
+                "limit": "100",
+            })
+        except RuntimeError:
+            return []
+
+    def update_bug_report_status(self, user_id, report_id, status):
+        self._admin(user_id)
+        if status not in ("new", "seen", "fixed"):
+            raise ValueError("Invalid bug report status.")
+        self._call("PATCH", "bug_reports", {"id": f"eq.{int(report_id)}"}, {"status": status})
 
 
 def _in(values):

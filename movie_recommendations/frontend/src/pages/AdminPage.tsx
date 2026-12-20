@@ -3,7 +3,7 @@ import { useAppData } from '../api-context'
 import MovieGrid from '../components/MovieGrid'
 import type { Movie } from '../types'
 
-type AdminTab = 'scores' | 'editors-choice' | 'hidden-gems' | 'collections' | 'movies' | 'statistics'
+type AdminTab = 'scores' | 'editors-choice' | 'hidden-gems' | 'collections' | 'movies' | 'bug-reports' | 'statistics'
 type ScoreParameter = {
   name: string
   label: string
@@ -38,6 +38,7 @@ const tabs: { id: AdminTab; label: string }[] = [
   { id: 'hidden-gems', label: 'Hidden Gems' },
   { id: 'collections', label: 'Collections' },
   { id: 'movies', label: 'Movies' },
+  { id: 'bug-reports', label: 'Bug reports' },
   { id: 'statistics', label: 'Statistics' },
 ]
 
@@ -101,6 +102,7 @@ export default function AdminPage() {
           {tab === 'hidden-gems' && <GemsTab key={refreshKey} request={request} action={action} onError={setError} />}
           {tab === 'collections' && <CollectionsTab key={refreshKey} request={request} action={action} onError={setError} />}
           {tab === 'movies' && <MoviesTab key={refreshKey} request={request} action={action} onError={setError} />}
+          {tab === 'bug-reports' && <BugReportsTab key={refreshKey} request={request} action={action} onError={setError} />}
           {tab === 'statistics' && <StatisticsTab key={refreshKey} request={request} onError={setError} />}
         </>
       )}
@@ -127,6 +129,42 @@ function useAdminData<T>(path: string, request: TabProps['request'], onError: Ta
     return () => { active = false; controller.abort() }
   }, [onError, path, request])
   return data
+}
+
+function BugReportsTab({ request, action, onError }: TabProps) {
+  const data = useAdminData<{ items: Row[] }>('/api/admin/bug-reports', request, onError)
+  if (!data) return <p className="muted-copy">Loading bug reports…</p>
+  return (
+    <div className="admin-panel">
+      <h2>Bug reports ({data.items.length})</h2>
+      {data.items.length === 0 ? (
+        <p className="muted-copy">No bug reports submitted yet.</p>
+      ) : (
+        <div className="admin-list">
+          {data.items.map((item) => (
+            <div className="admin-row" key={String(item.id)}>
+              <div>
+                <strong>[{String(item.category || 'Other')}] {String(item.title || '')}</strong>
+                <p className="muted-copy" style={{ margin: '4px 0' }}>{String(item.description || '')}</p>
+                <p className="muted-copy" style={{ margin: 0, fontSize: 11 }}>
+                  Page: {String(item.page_url || '/')} · Screen: {String(item.screen_size || 'unknown')} · {String(item.created_at || '').slice(0, 16)}
+                </p>
+              </div>
+              <select
+                aria-label={`Status for bug report ${String(item.id)}`}
+                value={String(item.status || 'new')}
+                onChange={(event) => void action('bug_report_status', { id: Number(item.id), status: event.target.value })}
+              >
+                <option value="new">new</option>
+                <option value="seen">seen</option>
+                <option value="fixed">fixed</option>
+              </select>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  )
 }
 
 function ScoresTab({ request, action, onError }: TabProps) {

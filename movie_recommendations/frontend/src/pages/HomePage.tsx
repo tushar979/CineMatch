@@ -10,6 +10,7 @@ import type { Movie, MovieItem } from '../types'
 const sections = [
   { title: 'Trending Movies', section: 'trending', to: '/trending', eager: true },
   { title: 'Movies for You', section: 'for-you', to: '/for-you' },
+  { title: 'Family Movies', section: 'family', to: '/family' },
   { title: 'Upcoming Movies', section: 'upcoming', to: '/upcoming', upcoming: true },
   { title: "Editor's Choice", section: 'editors-choice', to: '/editors-choice' },
   { title: 'Hidden Gems', section: 'hidden-gems', to: '/hidden-gems' },
@@ -108,13 +109,24 @@ function HomeSection({
 }
 
 export default function HomePage() {
-  const { request, industry, openMovie } = useAppData()
+  const { request, industry, setIndustry, profile, openMovie } = useAppData()
   const [query, setQuery] = useState('')
   const [results, setResults] = useState<Movie[]>([])
   const [searchError, setSearchError] = useState('')
   const [searching, setSearching] = useState(false)
   const [hasSearched, setHasSearched] = useState(false)
   const [collection, setCollection] = useState('World Cinema')
+  const [industrySheetOpen, setIndustrySheetOpen] = useState(false)
+  const industryOptions = profile?.industries?.length ? profile.industries : ['All']
+
+  useEffect(() => {
+    if (!industrySheetOpen) return
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setIndustrySheetOpen(false)
+    }
+    window.addEventListener('keydown', handleEscape)
+    return () => window.removeEventListener('keydown', handleEscape)
+  }, [industrySheetOpen])
 
   async function submitSearch(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -128,7 +140,7 @@ export default function HomePage() {
     setSearchError('')
     setHasSearched(false)
     try {
-      const params = new URLSearchParams({ q: query.trim(), industry })
+      const params = new URLSearchParams({ q: query.trim() })
       const response = await request<{ items: Movie[] }>(`/api/search/title?${params}`)
       setResults(response.items || [])
       setHasSearched(true)
@@ -163,6 +175,7 @@ export default function HomePage() {
           />
           <button type="submit" disabled={searching}>{searching ? 'Searching…' : 'Search'}</button>
         </form>
+        <p className="muted-copy search-scope-note">Search covers all industries</p>
         {searchError && <p className="error-message" role="alert">{searchError}</p>}
         {!searching && hasSearched && query.trim() && !searchError && results.length === 0 && (
           <p className="empty-state" role="status">No title matches that search. Try another title.</p>
@@ -178,6 +191,69 @@ export default function HomePage() {
           <Link to="/by-description"><Icon name="message-square" size={18} /> <span>Find by description</span></Link>
         </div>
       </section>
+
+      <div className="mobile-industry-row">
+        <button
+          type="button"
+          className="mobile-industry-chip"
+          aria-haspopup="dialog"
+          aria-expanded={industrySheetOpen}
+          onClick={() => setIndustrySheetOpen(true)}
+        >
+          <span>Industry: <strong>{industry}</strong></span>
+          <Icon name="chevron-down" size={16} />
+        </button>
+      </div>
+
+      {industrySheetOpen && (
+        <div
+          className="bottom-sheet-backdrop"
+          role="presentation"
+          onClick={() => setIndustrySheetOpen(false)}
+        >
+          <div
+            className="bottom-sheet"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Select film industry"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="bottom-sheet-handle" aria-hidden="true" />
+            <div className="bottom-sheet-header">
+              <h2>Select Industry</h2>
+              <button
+                type="button"
+                className="bottom-sheet-close"
+                aria-label="Close industry selector"
+                onClick={() => setIndustrySheetOpen(false)}
+              >
+                <Icon name="close" size={18} />
+              </button>
+            </div>
+            <div className="bottom-sheet-options" role="listbox" aria-label="Film industries">
+              {industryOptions.map((option) => {
+                const selected = option === industry
+                return (
+                  <button
+                    key={option}
+                    type="button"
+                    role="option"
+                    aria-selected={selected}
+                    className={`bottom-sheet-option${selected ? ' selected' : ''}`}
+                    onClick={() => {
+                      setIndustry(option)
+                      setIndustrySheetOpen(false)
+                    }}
+                  >
+                    <span>{option}</span>
+                    {selected && <Icon name="check" size={18} />}
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+        </div>
+      )}
 
       <div className="home-sections">
         {sections.map((section) => (

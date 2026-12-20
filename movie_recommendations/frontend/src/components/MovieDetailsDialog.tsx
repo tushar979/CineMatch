@@ -68,20 +68,40 @@ export default function MovieDetailsDialog({ movie, onClose, onOpen }: {
               {movie.badges?.editors_choice && <p className="detail-badge"><Icon name="star" size={18} /> Editor's Choice</p>}
               {movie.badges?.hidden_gem && <p className="detail-badge"><Icon name="gem" size={18} /> Hidden Gem</p>}
               {score && score.final != null && (
-                <p className="detail-badge">
-                  LEEP score: {score.final}/100{score.classification ? ` · ${score.classification}` : ''}
-                  {score.provisional ? ' · Provisional audience data' : ''}
-                </p>
+                <div className="leep-explanation-panel" aria-label="LEEP score breakdown">
+                  <p className="detail-badge">
+                    LEEP {Math.round(score.final)}/100{score.classification ? ` · ${score.classification}` : ''}
+                    {score.provisional ? ' (Provisional)' : ' (Verified)'}
+                  </p>
+                  {score.explanation && <p>{score.explanation}</p>}
+                  <p className="muted-copy">
+                    <strong>Formula:</strong> 2×Story + 2×Direction + 1.5×Cinematography + 1.5×Acting + 1×Originality + 1×Audience + 1×Impact
+                  </p>
+                  {Object.keys(score.parameters || {}).length > 0 && (
+                    <p className="muted-copy">
+                      {Object.entries(score.parameters)
+                        .map(([key, value]) => `${key.charAt(0).toUpperCase() + key.slice(1)} ${value}/10`)
+                        .join(' · ')}
+                    </p>
+                  )}
+                  <p className="muted-copy">
+                    <strong>Inputs:</strong>{' '}
+                    {score.critic_estimate?.source
+                      ? `Critic consensus (${score.critic_estimate.source})`
+                      : 'Admin 7-parameter review'}
+                    {score.confidence ? ` · Confidence: ${score.confidence}` : ''}
+                  </p>
+                  {score.provisional && (
+                    <p className="muted-copy">
+                      <strong>Missing for Verified:</strong>{' '}
+                      {score.parameters?.audience == null
+                        ? 'Audience Appreciation (needs ≥25 votes) and 7-parameter admin review.'
+                        : '7-parameter admin review.'}
+                    </p>
+                  )}
+                </div>
               )}
               {scoreError && <p className="error-message" role="alert">{scoreError}</p>}
-              {score?.explanation && <p>{score.explanation}</p>}
-              {score && Object.keys(score.parameters || {}).length > 0 && (
-                <p className="muted-copy">
-                  {Object.entries(score.parameters)
-                    .map(([key, value]) => `${key.charAt(0).toUpperCase() + key.slice(1)} ${value}/10`)
-                    .join(' · ')}
-                </p>
-              )}
               <div className="detail-actions">
                 <button
                   className="detail-like-button"

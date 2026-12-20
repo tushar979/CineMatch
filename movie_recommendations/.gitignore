@@ -23,3 +23,4 @@ __pypackages__/
 htmlcov/
 .cache/
 .streamlit/cache/
+.actor_tmdb_cache.json

@@ -3,6 +3,7 @@ export type Movie = {
   title: string
   year?: number | null
   rating?: number | null
+  votes?: number | null
   imdb_rating?: number | null
   imdb_votes?: number | null
   genres?: string[]
@@ -21,6 +22,11 @@ export type Movie = {
 export type LeepScore = {
   final: number | null
   classification: string | null
+  status?: 'Provisional' | 'Verified'
+  method_version?: string | null
+  inputs_used?: Record<string, unknown>
+  critic_estimate?: { value?: number; source?: string } | null
+  confidence?: string
   parameters: Record<string, number>
   explanation: string
   provisional: boolean
@@ -38,6 +44,7 @@ export type MovieItem = {
 
 export type MovieFilterMetadata = {
   leep_score?: number
+  leep_status?: 'Provisional' | 'Verified'
   hidden_gem?: boolean
   review_count?: number
 }
@@ -48,14 +55,26 @@ export type Library = {
   reminders: Record<string, Movie>
 }
 
+export type UserProfile = {
+  full_name: string
+  username: string
+  date_of_birth?: string | null
+  avatar_url?: string | null
+  preferred_industries: string[]
+  default_industry: string
+}
+
 export type Profile = {
   id: string
   email?: string | null
   name?: string | null
+  avatar_url?: string | null
   role: string
   storage_enabled: boolean
   storage_warning?: string | null
   can_change_password: boolean
+  profile?: UserProfile | null
+  profile_schema_ready?: boolean
   library: Library
   industries: string[]
 }

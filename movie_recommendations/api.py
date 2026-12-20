@@ -2,17 +2,23 @@
 from __future__ import annotations
 
 import hashlib
+import html
 import logging
 import os
+import smtplib
 import threading
 import time
+from datetime import date, datetime
+from email.message import EmailMessage
 from functools import lru_cache
+import re
 from typing import Any
+from urllib.parse import urlparse
 
 import requests
 from authlib.jose import JsonWebKey, JsonWebToken
 from authlib.jose.errors import JoseError
-from fastapi import Depends, FastAPI, Header, HTTPException, Query
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
@@ -23,7 +29,7 @@ import omdb
 import ratings
 import scores as scoring
 import store
-from catalog import INDUSTRIES, Catalog, mixed_picks
+from catalog import ALL_INDUSTRIES, INDUSTRIES, Catalog, mixed_picks, normalize_industry
 from db import NAMES, Database
 from discovery import personal_picks, search_people, series_of
 from sample_data import MOVIES, UPCOMING
@@ -36,36 +42,55 @@ def _env(name: str) -> str:
     return os.environ.get(name, "").strip()
 
 
-def _auth_domain() -> str:
-    return _env("AUTH0_DOMAIN").removeprefix("https://").removeprefix("http://").rstrip("/")
+def _supabase_url() -> str:
+    return _env("SUPABASE_URL").rstrip("/")
 
 
-def _issuer() -> str:
-    return _env("AUTH0_ISSUER") or (f"https://{_auth_domain()}/" if _auth_domain() else "")
+def _supabase_issuer() -> str:
+    base = _supabase_url()
+    return f"{base}/auth/v1" if base else ""
 
 
 _jwks_lock = threading.Lock()
 _jwks_value = None
 _jwks_expires = 0.0
-_auth0_jwt = JsonWebToken(["RS256"])
+_supabase_jwt = JsonWebToken(["HS256", "RS256", "ES256"])
 
 
-def _jwks(refresh: bool = False):
+def _supabase_jwks(refresh: bool = False):
     global _jwks_value, _jwks_expires
     with _jwks_lock:
         if not refresh and _jwks_value is not None and time.time() < _jwks_expires:
             return _jwks_value
-        domain = _auth_domain()
-        if not domain:
-            raise HTTPException(status_code=503, detail="Auth0 is not configured on the API.")
+        base = _supabase_url()
+        if not base:
+            raise HTTPException(status_code=503, detail="Supabase Auth is not configured on the API.")
         try:
-            response = requests.get(f"https://{domain}/.well-known/jwks.json", timeout=(3, 8))
+            response = requests.get(f"{base}/auth/v1/.well-known/jwks.json", timeout=(3, 8))
             response.raise_for_status()
             _jwks_value = JsonWebKey.import_key_set(response.json())
             _jwks_expires = time.time() + 600
             return _jwks_value
         except (requests.RequestException, ValueError, JoseError):
-            raise HTTPException(status_code=503, detail="Auth0 signing keys are unavailable.") from None
+            raise HTTPException(status_code=503, detail="Supabase signing keys are unavailable.") from None
+
+
+def _sanitize_avatar_url(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    try:
+        parsed = urlparse(raw.strip())
+        if parsed.scheme != "https":
+            return None
+        host = (parsed.hostname or "").lower()
+        if host == "lh3.googleusercontent.com":
+            return parsed.geturl()
+        supa = _supabase_url()
+        if supa and host == (urlparse(supa).hostname or "").lower():
+            return parsed.geturl()
+    except ValueError:
+        return None
+    return None
 
 
 @lru_cache(maxsize=1)
@@ -74,14 +99,209 @@ def _database() -> Database | None:
     return Database(url, key) if url and key else None
 
 
-@lru_cache(maxsize=16)
-def _catalog(industry: str) -> Catalog:
-    if industry not in ("All", *INDUSTRIES.keys()):
+def _catalog(industry: str, preferred_industries: tuple[str, ...] | list[str] | None = None) -> Catalog:
+    norm = normalize_industry(industry)
+    if norm not in ("All", *ALL_INDUSTRIES):
         raise HTTPException(status_code=400, detail="Unknown film industry.")
     tmdb_key = _env("TMDB_KEY")
     backup_key = _env("TMDB_KEY_2")
     catalog_module.set_backup_key(tmdb_key, backup_key)
-    return Catalog(tmdb_key, industry, _env("GEMINI_API_KEY"), _env("XAI_API_KEY"))
+    return Catalog(
+        tmdb_key,
+        norm,
+        _env("GEMINI_API_KEY"),
+        _env("XAI_API_KEY"),
+        preferred_industries=preferred_industries,
+    )
+
+
+def _catalog_for_identity(industry: str, identity: Identity | None = None, db: Database | None = None) -> Catalog:
+    norm = normalize_industry(industry)
+    preferred: list[str] | None = None
+    if norm == "All" and identity and db:
+        try:
+            prof = db.get_profile(identity.user_id)
+            if prof and prof.get("preferred_industries"):
+                preferred = [normalize_industry(i) for i in prof["preferred_industries"] if normalize_industry(i) in ALL_INDUSTRIES]
+        except RuntimeError:
+            preferred = None
+    return _catalog(norm, preferred_industries=preferred)
+
+
+_USERNAME_RE = re.compile(r"^[A-Za-z0-9_]{3,20}$")
+_USERNAME_RATE_LOCK = threading.Lock()
+_USERNAME_RATE_WINDOWS: dict[str, list[float]] = {}
+_DESC_RATE_LOCK = threading.Lock()
+_DESC_RATE_WINDOWS: dict[str, list[float]] = {}
+_BUG_RATE_LOCK = threading.Lock()
+_BUG_USER_WINDOWS: dict[str, list[float]] = {}
+_BUG_GLOBAL_DAY: list[float] = []
+_FILTER_CACHE_LOCK = threading.Lock()
+_FILTER_CACHE: dict[tuple[Any, ...], tuple[float, dict[str, Any]]] = {}
+FILTER_CACHE_TTL = 900
+MAX_FILTER_PAGES = 5
+
+
+def _validate_full_name(value: str) -> str:
+    cleaned = " ".join(str(value or "").split())
+    if not 2 <= len(cleaned) <= 60:
+        raise HTTPException(status_code=422, detail="Full name must be between 2 and 60 characters.")
+    return cleaned
+
+
+def _validate_username(value: str) -> str:
+    cleaned = str(value or "").strip()
+    if not _USERNAME_RE.match(cleaned):
+        raise HTTPException(
+            status_code=422,
+            detail="Username must be 3–20 characters using only letters, numbers, and underscores.",
+        )
+    return cleaned
+
+
+def _validate_dob(value: str) -> str:
+    raw = str(value or "").strip()
+    try:
+        parsed = date.fromisoformat(raw)
+    except ValueError:
+        raise HTTPException(status_code=422, detail="Enter a valid date of birth.") from None
+    today = date.today()
+    if parsed >= today or parsed < date(1900, 1, 1):
+        raise HTTPException(status_code=422, detail="Date of birth must be a valid past date.")
+    age = today.year - parsed.year - ((today.month, today.day) < (parsed.month, parsed.day))
+    if age < 13:
+        raise HTTPException(status_code=422, detail="You must be at least 13 years old to use LEEP.")
+    return parsed.isoformat()
+
+
+def _validate_industries(values: list[str], allow_empty: bool = False) -> list[str]:
+    unique = []
+    for item in values:
+        norm = normalize_industry(item)
+        if norm not in ALL_INDUSTRIES:
+            raise HTTPException(status_code=422, detail="One or more selected movie industries are not valid.")
+        if norm not in unique:
+            unique.append(norm)
+    if not unique and not allow_empty:
+        raise HTTPException(status_code=422, detail="Select at least one preferred movie industry.")
+    return unique
+
+
+def _validate_default_industry(value: str, preferred: list[str] | None = None) -> str:
+    cleaned = normalize_industry(value)
+    if cleaned != "All" and cleaned not in ALL_INDUSTRIES:
+        raise HTTPException(status_code=422, detail="Default industry is not valid.")
+    if preferred and cleaned != "All" and cleaned not in preferred:
+        raise HTTPException(status_code=422, detail="Default industry must be All or one of your preferred industries.")
+    return cleaned
+
+
+def _normalized_genre(value: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", str(value or "").lower())
+
+
+def _matches_filters(
+    movie: dict[str, Any],
+    rating_info: dict[str, Any] | None,
+    metadata: dict[str, Any],
+    selected_genres: list[str],
+    era: str,
+    year: int | None,
+    language: str,
+    country: str,
+    release_month: str,
+    min_imdb: float | None,
+    min_leep: float | None,
+    hidden_gems_only: bool,
+    sort_by: str,
+    skip_biography_genre_check: bool = False,
+) -> bool:
+    if selected_genres:
+        movie_genres = [_normalized_genre(g) for g in (movie.get("genres") or [])]
+        genres_to_check = [
+            g for g in selected_genres
+            if not (skip_biography_genre_check and g in ("biography", "biographical"))
+        ]
+        if genres_to_check and not all(
+            g in movie_genres
+            or (g == "scifi" and "sciencefiction" in movie_genres)
+            or (g in ("biography", "biographical") and ("biography" in movie_genres or "biographical" in movie_genres))
+            for g in genres_to_check
+        ):
+            return False
+    if country and movie.get("country") != country:
+        return False
+    if language and movie.get("lang") != language:
+        return False
+    if year is not None and movie.get("year") != year:
+        return False
+    imdb = (rating_info or {}).get("rating") or movie.get("imdb_rating") or (movie.get("gem") or {}).get("imdb_rating")
+    if min_imdb is not None and (imdb is None or float(imdb) < min_imdb):
+        return False
+    leep = metadata.get("leep_score")
+    if min_leep is not None and (leep is None or float(leep) < min_leep):
+        return False
+    if hidden_gems_only and not metadata.get("hidden_gem"):
+        return False
+    current_year = date.today().year
+    if era == "recent" and (not movie.get("year") or movie["year"] < current_year - 5):
+        return False
+    if era == "classic" and (not movie.get("year") or movie["year"] > current_year - 25):
+        return False
+    if sort_by == "masterpieces" and (
+        leep is None
+        or float(leep) < 95
+        or metadata.get("leep_status", "Verified") != "Verified"
+    ):
+        return False
+    if sort_by in ("leep-high", "leep-low") and leep is None:
+        return False
+    if release_month and release_month != "All months":
+        raw_date = movie.get("date")
+        if raw_date:
+            try:
+                month_label = datetime.strptime(raw_date[:10], "%Y-%m-%d").strftime("%B %Y")
+            except ValueError:
+                month_label = "Unconfirmed"
+        else:
+            month_label = "Unconfirmed"
+        if month_label != release_month:
+            return False
+    return True
+
+
+def _sort_movie_items(items: list[dict[str, Any]], metadata_map: dict[str, dict[str, Any]], sort_by: str) -> list[dict[str, Any]]:
+    if sort_by in ("default", "masterpieces", ""):
+        return items
+    descending = sort_by in ("newest", "reviews-high", "imdb-high", "leep-high")
+
+    def key_fn(item: dict[str, Any]):
+        movie = item["movie"]
+        meta = metadata_map.get(movie["id"], {})
+        if sort_by in ("newest", "oldest"):
+            raw_date = movie.get("date")
+            if raw_date:
+                value = raw_date
+            elif movie.get("year"):
+                value = f"{movie['year']:04d}-01-01"
+            else:
+                value = None
+        elif sort_by in ("reviews-high", "reviews-low"):
+            rc = meta.get("review_count")
+            value = rc if rc is not None else movie.get("votes")
+        elif sort_by in ("imdb-high", "imdb-low"):
+            value = (item.get("rating") or {}).get("rating") or movie.get("imdb_rating") or (movie.get("gem") or {}).get("imdb_rating")
+        elif sort_by in ("leep-high", "leep-low"):
+            value = meta.get("leep_score")
+        else:
+            value = None
+        return (value is None, value)
+
+    # Sort missing values last regardless of sort direction.
+    present = [item for item in items if key_fn(item)[0] is False]
+    missing = [item for item in items if key_fn(item)[0] is True]
+    present.sort(key=lambda item: key_fn(item)[1], reverse=descending)
+    return present + missing
 
 
 class Identity(BaseModel):
@@ -89,6 +309,7 @@ class Identity(BaseModel):
     user_id: str
     email: str | None = None
     name: str | None = None
+    avatar_url: str | None = None
 
 
 class LibraryUpdate(BaseModel):
@@ -111,6 +332,31 @@ class AdminAction(BaseModel):
     payload: dict[str, Any] = Field(default_factory=dict)
 
 
+class ProfileRequest(BaseModel):
+    full_name: str
+    username: str
+    date_of_birth: str
+    preferred_industries: list[str] | None = None
+    default_industry: str | None = None
+    avatar_url: str | None = None
+
+
+class PreferencesRequest(BaseModel):
+    preferred_industries: list[str] | None = None
+    default_industry: str = "All"
+    avatar_url: str | None = None
+
+
+class BugReportRequest(BaseModel):
+    title: str = Field(min_length=5, max_length=100)
+    description: str = Field(min_length=20, max_length=2000)
+    category: str = "Other"
+    page_url: str = ""
+    user_agent: str = ""
+    screen_size: str = ""
+    screenshot_data: str | None = None
+
+
 app = FastAPI(title="LEEP API", version="1.0.0")
 origins = [origin.strip() for origin in _env("CORS_ORIGINS").split(",") if origin.strip()]
 if not origins:
@@ -122,23 +368,30 @@ app.add_middleware(
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
     allow_headers=["Authorization", "Content-Type"],
 )
-_password_reset_lock = threading.Lock()
-_password_reset_times: dict[str, float] = {}
 
 
 def current_identity(authorization: str | None = Header(default=None)) -> Identity:
-    audience = _env("AUTH0_AUDIENCE")
-    issuer = _issuer()
-    if not audience or not issuer or not _env("AUTH0_CLIENT_ID"):
-        raise HTTPException(status_code=503, detail="Auth0 API settings are incomplete.")
+    issuer = _supabase_issuer()
+    if not issuer:
+        raise HTTPException(status_code=503, detail="Supabase Auth is not configured on the API.")
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="Sign in to continue.")
     token = authorization[7:].strip()
+    jwt_secret = _env("SUPABASE_JWT_SECRET")
+
+    def _decode_token(refresh_jwks: bool = False):
+        if jwt_secret:
+            try:
+                return _supabase_jwt.decode(token, jwt_secret)
+            except JoseError:
+                pass
+        return _supabase_jwt.decode(token, _supabase_jwks(refresh=refresh_jwks))
+
     try:
-        claims = _auth0_jwt.decode(token, _jwks())
+        claims = _decode_token(refresh_jwks=False)
     except JoseError:
         try:
-            claims = _auth0_jwt.decode(token, _jwks(refresh=True))
+            claims = _decode_token(refresh_jwks=True)
         except JoseError:
             raise HTTPException(status_code=401, detail="Your session is invalid or expired.") from None
     try:
@@ -146,31 +399,28 @@ def current_identity(authorization: str | None = Header(default=None)) -> Identi
         claim_values = dict(claims)
     except (JoseError, ValueError, TypeError):
         raise HTTPException(status_code=401, detail="Your session is invalid or expired.") from None
+
     token_audience = claim_values.get("aud", [])
     if isinstance(token_audience, str):
         token_audience = [token_audience]
-    audience_matches = audience in token_audience
-    issuer_matches = claim_values.get("iss") == issuer
-    if not audience_matches or not issuer_matches:
-        logger.warning(
-            "Auth0 token rejected: audience_match=%s, issuer_match=%s",
-            audience_matches,
-            issuer_matches,
-        )
+    if "authenticated" not in token_audience or claim_values.get("iss") != issuer:
+        logger.warning("Supabase token rejected: aud/iss mismatch")
         raise HTTPException(status_code=401, detail="Your session is not valid for this application.")
-    client_id = _env("AUTH0_CLIENT_ID")
-    authorized_party = claim_values.get("azp")
-    if authorized_party and authorized_party != client_id:
-        logger.warning("Auth0 token rejected: authorized_party_mismatch")
-        raise HTTPException(status_code=401, detail="Your session is not valid for this application.")
-    subject = claim_values.get("sub")
-    if not subject or claim_values.get("email_verified") is False:
+
+    subject = str(claim_values.get("sub") or "").strip()
+    if not subject:
         raise HTTPException(status_code=401, detail="A verified account is required.")
+    user_meta = claim_values.get("user_metadata") or {}
+    if not isinstance(user_meta, dict):
+        user_meta = {}
+    name = user_meta.get("full_name") or user_meta.get("name") or claim_values.get("name")
+    avatar = _sanitize_avatar_url(user_meta.get("avatar_url") or user_meta.get("picture"))
     return Identity(
         subject=subject,
-        user_id=hashlib.sha256(subject.encode()).hexdigest()[:16],
+        user_id=subject,
         email=claim_values.get("email"),
-        name=claim_values.get("name"),
+        name=name,
+        avatar_url=avatar,
     )
 
 
@@ -245,70 +495,229 @@ def me(identity: Identity = Depends(current_identity)):
     db = _database()
     role = "user"
     library = {name: {} for name in NAMES}
+    profile = None
+    profile_schema_ready = True
     storage_warning = None
     if db:
         try:
             role = db.sign_in(identity.user_id, identity.email, identity.name)
             library = db.load(identity.user_id)
+            try:
+                profile = db.get_profile(identity.user_id)
+            except RuntimeError:
+                profile_schema_ready = False
         except RuntimeError:
             storage_warning = "Supabase is unavailable. Saved lists may not be current."
     return {
         "id": identity.user_id,
         "name": identity.name,
         "email": identity.email,
+        "avatar_url": _sanitize_avatar_url(profile.get("avatar_url") if profile else None) or identity.avatar_url,
         "role": role,
         "storage_enabled": db is not None,
-        "can_change_password": identity.subject.startswith("auth0|"),
+        "can_change_password": True,
         "storage_warning": storage_warning,
+        "profile": profile,
+        "profile_schema_ready": profile_schema_ready,
         "library": library,
-        "industries": ["All", *INDUSTRIES.keys()],
+        "industries": ["All", *ALL_INDUSTRIES],
     }
 
 
-class PasswordResetRequest(BaseModel):
-    id_token: str = Field(min_length=20, max_length=10000)
-
-
-@app.post("/api/account/password-reset")
-def password_reset(body: PasswordResetRequest, identity: Identity = Depends(current_identity)):
-    audience = _env("AUTH0_CLIENT_ID")
-    issuer = _issuer()
-    try:
-        claims = _auth0_jwt.decode(body.id_token, _jwks())
-        claims.validate(leeway=30)
-        values = dict(claims)
-    except (JoseError, ValueError, TypeError):
-        raise HTTPException(status_code=401, detail="Your account profile could not be verified.") from None
-    email = values.get("email")
-    token_audience = values.get("aud", [])
-    if isinstance(token_audience, str):
-        token_audience = [token_audience]
-    if (values.get("sub") != identity.subject or audience not in token_audience
-            or values.get("iss") != issuer or values.get("email_verified") is not True
-            or not email or not identity.subject.startswith("auth0|")):
-        raise HTTPException(status_code=403, detail="Password reset is available only for verified email accounts.")
+@app.get("/api/username-available")
+def username_available(request: Request = None, u: str = Query(default="", max_length=40), identity: Identity | None = None):
+    rate_key = (
+        identity.user_id
+        if identity is not None
+        else (request.client.host if request and request.client else "anonymous")
+    )
     now = time.time()
-    with _password_reset_lock:
-        last_sent = _password_reset_times.get(identity.user_id, 0)
-        if now - last_sent < 60:
-            raise HTTPException(status_code=429, detail="Wait a minute before requesting another password link.")
-        _password_reset_times[identity.user_id] = now
+    with _USERNAME_RATE_LOCK:
+        recent = [ts for ts in _USERNAME_RATE_WINDOWS.get(rate_key, []) if now - ts < 60]
+        if len(recent) >= 30:
+            raise HTTPException(status_code=429, detail="Too many username checks. Please wait a moment.")
+        recent.append(now)
+        _USERNAME_RATE_WINDOWS[rate_key] = recent
+
+    cleaned = u.strip()
+    if not _USERNAME_RE.match(cleaned):
+        return {
+            "available": False,
+            "valid": False,
+            "reason": "Use 3–20 characters: letters, numbers, and underscores only.",
+        }
+    db = _database()
+    if not db:
+        return {"available": True, "valid": True}
     try:
-        response = requests.post(
-            f"https://{_auth_domain()}/dbconnections/change_password",
-            json={
-                "client_id": audience,
-                "email": email,
-                "connection": "Username-Password-Authentication",
-            },
-            timeout=(5, 10),
+        available = db.username_available(cleaned)
+    except RuntimeError:
+        raise HTTPException(status_code=503, detail="Unable to check username availability right now.") from None
+    return {
+        "available": available,
+        "valid": True,
+        **({} if available else {"reason": "That username is already taken."}),
+    }
+
+
+@app.post("/api/profile")
+def upsert_profile(body: ProfileRequest, identity: Identity = Depends(current_identity)):
+    full_name = _validate_full_name(body.full_name)
+    username = _validate_username(body.username)
+    dob = _validate_dob(body.date_of_birth)
+    preferred = _validate_industries(body.preferred_industries, allow_empty=True) if body.preferred_industries is not None else None
+    default_ind = _validate_default_industry(body.default_industry, preferred) if body.default_industry is not None else None
+    avatar_url = _sanitize_avatar_url(body.avatar_url) or identity.avatar_url
+    db = _database()
+    if not db:
+        raise HTTPException(status_code=503, detail="Profile storage is not configured.")
+    try:
+        profile = db.save_profile(
+            identity.user_id,
+            identity.email,
+            full_name,
+            username,
+            dob,
+            preferred_industries=preferred,
+            default_industry=default_ind,
+            avatar_url=avatar_url,
         )
-        response.raise_for_status()
-    except requests.RequestException:
-        with _password_reset_lock:
-            _password_reset_times.pop(identity.user_id, None)
-        raise HTTPException(status_code=502, detail="The password reset email could not be sent.") from None
-    return {"message": "Check your email for a link to change your password."}
+        return {"profile": profile}
+    except ValueError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from None
+    except RuntimeError:
+        raise HTTPException(status_code=503, detail="Your profile could not be saved right now.") from None
+
+
+@app.put("/api/preferences")
+def update_preferences(body: PreferencesRequest, identity: Identity = Depends(current_identity)):
+    db = _database()
+    if not db:
+        return {"profile": None}
+    try:
+        existing = db.get_profile(identity.user_id)
+    except RuntimeError:
+        raise HTTPException(status_code=503, detail="Your preferences could not be saved right now.") from None
+    preferred = (
+        _validate_industries(body.preferred_industries)
+        if body.preferred_industries is not None
+        else None
+    )
+    allowed_for_default = preferred if preferred is not None else (existing.get("preferred_industries") if existing else None)
+    default_ind = _validate_default_industry(body.default_industry, allowed_for_default if body.preferred_industries is not None else None)
+    avatar_url = _sanitize_avatar_url(body.avatar_url)
+    try:
+        profile = db.save_preferences(
+            identity.user_id,
+            preferred_industries=preferred,
+            default_industry=default_ind,
+            avatar_url=avatar_url,
+        )
+        return {"profile": profile}
+    except RuntimeError:
+        raise HTTPException(status_code=503, detail="Your preferences could not be saved right now.") from None
+
+
+def _send_bug_report_email(report: dict[str, Any]) -> bool:
+    to_addr = _env("BUG_REPORT_TO")
+    if not to_addr:
+        return False
+    subject = f"[LEEP Bug] [{report['category']}] {report['title']}"
+    body_html = (
+        f"<h2>LEEP Bug Report #{html.escape(str(report.get('id', '')))}</h2>"
+        f"<p><strong>Category:</strong> {html.escape(report['category'])}</p>"
+        f"<p><strong>Title:</strong> {html.escape(report['title'])}</p>"
+        f"<p><strong>Description:</strong><br/>{html.escape(report['description']).replace(chr(10), '<br/>')}</p>"
+        f"<p><strong>Page:</strong> {html.escape(report['page_url'])}<br/>"
+        f"<strong>Screen:</strong> {html.escape(report['screen_size'])}<br/>"
+        f"<strong>Browser:</strong> {html.escape(report['user_agent'])}</p>"
+    )
+    resend_key = _env("RESEND_API_KEY")
+    from_addr = _env("BUG_REPORT_FROM") or _env("SMTP_USER") or "noreply@leep.local"
+    if resend_key:
+        try:
+            resp = requests.post(
+                "https://api.resend.com/emails",
+                headers={"Authorization": f"Bearer {resend_key}", "Content-Type": "application/json"},
+                json={"from": from_addr, "to": [to_addr], "subject": subject, "html": body_html},
+                timeout=(4, 10),
+            )
+            return resp.ok
+        except requests.RequestException:
+            return False
+
+    smtp_host = _env("SMTP_HOST")
+    smtp_user = _env("SMTP_USER")
+    smtp_password = _env("SMTP_PASSWORD")
+    if not smtp_host:
+        return False
+    smtp_port = int(_env("SMTP_PORT") or "587")
+    msg = EmailMessage()
+    msg["Subject"] = subject
+    msg["From"] = from_addr
+    msg["To"] = to_addr
+    msg.set_content(f"{report['title']}\n\n{report['description']}\n\nPage: {report['page_url']}")
+    msg.add_alternative(body_html, subtype="html")
+    try:
+        with smtplib.SMTP(smtp_host, smtp_port, timeout=10) as server:
+            server.starttls()
+            if smtp_user and smtp_password:
+                server.login(smtp_user, smtp_password)
+            server.send_message(msg)
+        return True
+    except (OSError, smtplib.SMTPException):
+        return False
+
+
+@app.post("/api/bug-report")
+def submit_bug_report(body: BugReportRequest, identity: Identity = Depends(current_identity)):
+    title = " ".join(body.title.split())
+    description = body.description.strip()
+    if not 5 <= len(title) <= 100:
+        raise HTTPException(status_code=422, detail="Title must be between 5 and 100 characters.")
+    if not 20 <= len(description) <= 2000:
+        raise HTTPException(status_code=422, detail="Description must be between 20 and 2000 characters.")
+    category = body.category if body.category in ("UI", "Search", "Login", "Movies", "Other") else "Other"
+    screenshot_ref = None
+    if body.screenshot_data:
+        if not body.screenshot_data.startswith(("data:image/png;base64,", "data:image/jpeg;base64,")):
+            raise HTTPException(status_code=422, detail="Screenshot must be a PNG or JPG image.")
+        if len(body.screenshot_data) > 2_800_000:
+            raise HTTPException(status_code=422, detail="Screenshot must be 2 MB or smaller.")
+        screenshot_ref = "attached-inline-image"
+
+    now = time.time()
+    with _BUG_RATE_LOCK:
+        user_times = [ts for ts in _BUG_USER_WINDOWS.get(identity.user_id, []) if now - ts < 3600]
+        if len(user_times) >= 3:
+            raise HTTPException(status_code=429, detail="You can submit up to 3 bug reports per hour.")
+        day_times = [ts for ts in _BUG_GLOBAL_DAY if now - ts < 86400]
+        if len(day_times) >= 20:
+            raise HTTPException(status_code=429, detail="Daily bug report limit reached. Please try again tomorrow.")
+        user_times.append(now)
+        day_times.append(now)
+        _BUG_USER_WINDOWS[identity.user_id] = user_times
+        _BUG_GLOBAL_DAY[:] = day_times
+
+    db = _database()
+    report_row = {
+        "user_id": identity.user_id,
+        "title": title,
+        "description": description,
+        "category": category,
+        "page_url": body.page_url[:300],
+        "user_agent": body.user_agent[:240],
+        "screen_size": body.screen_size[:40],
+        "screenshot_ref": screenshot_ref,
+    }
+    saved = report_row
+    if db:
+        try:
+            saved = db.save_bug_report(report_row)
+        except RuntimeError:
+            raise HTTPException(status_code=503, detail="Unable to save bug report right now.") from None
+    _send_bug_report_email(saved)
+    return {"ok": True, "message": "Thanks, your report was received."}
 
 
 @app.put("/api/me/library")
@@ -329,6 +738,228 @@ def update_library(body: LibraryUpdate, identity: Identity = Depends(current_ide
         raise HTTPException(status_code=503, detail="Your saved movies could not be synchronized.") from None
 
 
+def _parse_filter_params(
+    genres: str = "",
+    era: str = "all",
+    year: int | None = None,
+    language: str = "",
+    country: str = "",
+    release_month: str = "All months",
+    min_imdb: float | None = None,
+    min_leep: float | None = None,
+    hidden_gems_only: bool = False,
+    sort_by: str = "default",
+) -> dict[str, Any]:
+    selected_genres = [_normalized_genre(g) for g in genres.split(",") if g.strip()]
+    return {
+        "selected_genres": selected_genres,
+        "era": era or "all",
+        "year": year,
+        "language": language.strip(),
+        "country": country.strip(),
+        "release_month": release_month or "All months",
+        "min_imdb": min_imdb,
+        "min_leep": min_leep,
+        "hidden_gems_only": bool(hidden_gems_only),
+        "sort_by": sort_by or "default",
+    }
+
+
+def _filters_active(filters: dict[str, Any]) -> bool:
+    return bool(
+        filters["selected_genres"]
+        or filters["era"] != "all"
+        or filters["year"] is not None
+        or filters["language"]
+        or filters["country"]
+        or (filters["release_month"] and filters["release_month"] != "All months")
+        or filters["min_imdb"] is not None
+        or filters["min_leep"] is not None
+        or filters["hidden_gems_only"]
+        or (filters["sort_by"] and filters["sort_by"] != "default")
+    )
+
+
+def _enrich_and_filter_batch(
+    db: Database | None,
+    candidates: list[dict[str, Any]],
+    filters: dict[str, Any],
+    skip_biography_genre_check: bool = False,
+) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
+    flat = _public_movies([row["movie"] for row in candidates])
+    if not flat:
+        return [], {}
+
+    # Pre-filter by fast TMDB metadata before doing OMDb or Supabase lookups.
+    pre_filtered = []
+    for row in candidates:
+        movie = row["movie"]
+        if movie not in flat:
+            continue
+        if _matches_filters(
+            movie,
+            None,
+            {},
+            filters["selected_genres"],
+            filters["era"],
+            filters["year"],
+            filters["language"],
+            filters["country"],
+            filters["release_month"],
+            None,
+            None,
+            False,
+            "default",
+            skip_biography_genre_check=skip_biography_genre_check,
+        ):
+            pre_filtered.append(row)
+    if not pre_filtered:
+        return [], {}
+
+    pre_movies = [row["movie"] for row in pre_filtered]
+    need_ratings = (
+        filters["min_imdb"] is not None
+        or filters["sort_by"] in ("imdb-high", "imdb-low")
+    )
+    if need_ratings:
+        ratings.prefetch(_env("TMDB_KEY"), _env("OMDB_API_KEY"), pre_movies, wait_for=1.5, db=db)
+    rating_map = {movie["id"]: ratings.get(movie) for movie in pre_movies}
+
+    need_db_meta = (
+        filters["min_leep"] is not None
+        or filters["hidden_gems_only"]
+        or filters["sort_by"] in ("leep-high", "leep-low", "masterpieces", "reviews-high", "reviews-low")
+    )
+    metadata_map: dict[str, dict[str, Any]] = {}
+    if db and need_db_meta:
+        try:
+            for offset in range(0, len(pre_movies), 100):
+                batch_ids = [movie["id"] for movie in pre_movies[offset:offset + 100]]
+                metadata_map.update(store.discovery_filter_metadata(db, batch_ids))
+        except RuntimeError:
+            pass
+
+    matched = []
+    for row in pre_filtered:
+        movie = row["movie"]
+        rating_info = rating_map.get(movie["id"])
+        meta = metadata_map.get(movie["id"], {})
+        if _matches_filters(
+            movie,
+            rating_info,
+            meta,
+            filters["selected_genres"],
+            filters["era"],
+            filters["year"],
+            filters["language"],
+            filters["country"],
+            filters["release_month"],
+            filters["min_imdb"],
+            filters["min_leep"],
+            filters["hidden_gems_only"],
+            filters["sort_by"],
+            skip_biography_genre_check=skip_biography_genre_check,
+        ):
+            matched.append({**row, "rating": rating_info})
+    return matched, metadata_map
+
+
+@app.get("/api/trending")
+def trending_by_genre(
+    genres: str = "",
+    industry: str = "All",
+    page: int = Query(default=1, ge=1, le=500),
+    limit: int = Query(default=20, ge=1, le=100),
+    era: str = "all",
+    year: int | None = None,
+    language: str = "",
+    country: str = "",
+    min_imdb: float | None = None,
+    min_leep: float | None = None,
+    hidden_gems_only: bool = False,
+    sort_by: str = "default",
+    identity: Identity = Depends(current_identity),
+):
+    catalog = _catalog_for_identity(industry, identity, _database())
+    db = _database()
+    filters = _parse_filter_params(
+        genres=genres, era=era, year=year, language=language, country=country,
+        min_imdb=min_imdb, min_leep=min_leep, hidden_gems_only=hidden_gems_only,
+        sort_by=sort_by,
+    )
+    cache_key = (
+        "trending_v2", industry, page, limit,
+        tuple(filters["selected_genres"]), filters["era"], filters["year"],
+        filters["language"], filters["country"], filters["min_imdb"],
+        filters["min_leep"], filters["hidden_gems_only"], filters["sort_by"],
+        catalog.live,
+    )
+    now = time.time()
+    with _FILTER_CACHE_LOCK:
+        cached = _FILTER_CACHE.get(cache_key)
+        if cached and cached[0] > now:
+            return cached[1]
+    try:
+        target = max(15, min(limit, 20))
+        collected: list[dict[str, Any]] = []
+        metadata_map: dict[str, dict[str, Any]] = {}
+        seen_ids: set[str] = set()
+        exhausted = False
+        pages_scanned = 0
+        for page_num in range(page, page + MAX_FILTER_PAGES):
+            raw_movies = catalog.trending_page(
+                "All",
+                page_num,
+                genres=filters["selected_genres"],
+                era=filters["era"],
+                year=filters["year"],
+                language=filters["language"],
+            )
+            pages_scanned += 1
+            if not raw_movies:
+                exhausted = True
+                break
+            page_rows = [
+                {"movie": movie, "reason": ""}
+                for movie in raw_movies if movie["id"] not in seen_ids
+            ]
+            for row in page_rows:
+                seen_ids.add(row["movie"]["id"])
+            matched, page_meta = _enrich_and_filter_batch(
+                db, page_rows, filters, skip_biography_genre_check=catalog.live,
+            )
+            metadata_map.update(page_meta)
+            collected.extend(matched)
+            if len(collected) >= target:
+                break
+        sorted_items = _sort_movie_items(collected, metadata_map, filters["sort_by"])
+        final_items = sorted_items[:limit]
+        final_movies = [item["movie"] for item in final_items]
+        if final_movies:
+            ratings.prefetch(_env("TMDB_KEY"), _env("OMDB_API_KEY"), final_movies, wait_for=0.25, db=db)
+            final_items = [{**item, "rating": ratings.get(item["movie"]) or item.get("rating")} for item in final_items]
+        next_page = None if exhausted else page + pages_scanned
+        has_more = next_page is not None and (len(sorted_items) > limit or len(collected) >= 15)
+        payload = {
+            "items": final_items,
+            "industry": industry,
+            "page": page,
+            "next_page": next_page if has_more else None,
+            "has_more": has_more,
+            "exhausted": exhausted,
+            "filter_metadata": {
+                item["movie"]["id"]: metadata_map[item["movie"]["id"]]
+                for item in final_items
+                if item["movie"]["id"] in metadata_map
+            },
+        }
+        with _FILTER_CACHE_LOCK:
+            _FILTER_CACHE[cache_key] = (now + FILTER_CACHE_TTL, payload)
+        return payload
+    except RuntimeError:
+        raise HTTPException(status_code=502, detail="Trending movies are temporarily unavailable.") from None
+
+
 @app.get("/api/home/{section}")
 def home_section(
     section: str,
@@ -336,13 +967,122 @@ def home_section(
     genre: str = "All",
     collection: str = "World Cinema",
     limit: int = Query(default=30, ge=1, le=100),
+    genres: str = "",
+    era: str = "all",
+    year: int | None = None,
+    language: str = "",
+    country: str = "",
+    release_month: str = "All months",
+    min_imdb: float | None = None,
+    min_leep: float | None = None,
+    hidden_gems_only: bool = False,
+    sort_by: str = "default",
+    batch: int = Query(default=0, ge=0, le=20),
     identity: Identity = Depends(current_identity),
 ):
-    catalog = _catalog(industry)
     db = _database()
+    catalog = _catalog_for_identity(industry, identity, db)
+    filters = _parse_filter_params(
+        genres=genres, era=era, year=year, language=language, country=country,
+        release_month=release_month, min_imdb=min_imdb, min_leep=min_leep,
+        hidden_gems_only=hidden_gems_only, sort_by=sort_by,
+    )
+    active_filters = _filters_active(filters) or batch > 0
+
+    if active_filters and section in ("trending", "upcoming", "family"):
+        cache_key = (
+            "home", section, industry, tuple(catalog.preferred_industries) if isinstance(getattr(catalog, "preferred_industries", None), (list, tuple)) else (), genre, limit, batch,
+            tuple(filters["selected_genres"]), filters["era"], filters["year"],
+            filters["language"], filters["country"], filters["release_month"],
+            filters["min_imdb"], filters["min_leep"], filters["hidden_gems_only"],
+            filters["sort_by"], catalog.live,
+        )
+        now = time.time()
+        with _FILTER_CACHE_LOCK:
+            cached = _FILTER_CACHE.get(cache_key)
+            if cached and cached[0] > now:
+                return cached[1]
+        try:
+            target = max(12 if section == "family" else 15, limit)
+            collected: list[dict[str, Any]] = []
+            metadata_map: dict[str, dict[str, Any]] = {}
+            seen_ids: set[str] = set()
+            exhausted = False
+            start_page = batch * MAX_FILTER_PAGES + 1
+            for page_num in range(start_page, start_page + MAX_FILTER_PAGES):
+                if section == "trending":
+                    raw_movies = catalog.trending_page(
+                        genre,
+                        page_num,
+                        genres=filters["selected_genres"],
+                        era=filters["era"],
+                        year=filters["year"],
+                        language=filters["language"],
+                    )
+                elif section == "family":
+                    raw_movies = catalog.family_page(page_num)
+                else:
+                    raw_movies = catalog.upcoming_page(page_num)
+                if not raw_movies:
+                    exhausted = True
+                    break
+                page_rows = [
+                    {"movie": movie, "reason": ""}
+                    for movie in raw_movies if movie["id"] not in seen_ids
+                ]
+                for row in page_rows:
+                    seen_ids.add(row["movie"]["id"])
+                matched, page_meta = _enrich_and_filter_batch(
+                    db,
+                    page_rows,
+                    filters,
+                    skip_biography_genre_check=(section == "trending" and catalog.live),
+                )
+                metadata_map.update(page_meta)
+                collected.extend(matched)
+                if len(collected) >= target:
+                    break
+            sorted_items = _sort_movie_items(collected, metadata_map, filters["sort_by"])
+            final_items = sorted_items[:limit]
+            # Prefetch ratings for the final displayed slice if not already prefetched.
+            final_movies = [item["movie"] for item in final_items]
+            if final_movies:
+                ratings.prefetch(_env("TMDB_KEY"), _env("OMDB_API_KEY"), final_movies, wait_for=0.25, db=db)
+                final_items = [{**item, "rating": ratings.get(item["movie"]) or item.get("rating")} for item in final_items]
+            payload = {
+                "items": final_items,
+                "industry": industry,
+                "has_more": not exhausted and (len(sorted_items) > limit or len(collected) >= target),
+                "exhausted": exhausted,
+                "filter_metadata": {
+                    item["movie"]["id"]: metadata_map[item["movie"]["id"]]
+                    for item in final_items
+                    if item["movie"]["id"] in metadata_map
+                },
+            }
+            with _FILTER_CACHE_LOCK:
+                _FILTER_CACHE[cache_key] = (now + FILTER_CACHE_TTL, payload)
+            return payload
+        except RuntimeError:
+            raise HTTPException(status_code=502, detail="Movie data is temporarily unavailable.") from None
+
     try:
         if section == "trending":
             movies = catalog.trending(genre, limit // 20 + 2)[:limit]
+        elif section == "family":
+            family_collected: list[dict[str, Any]] = []
+            seen_family: set[str] = set()
+            for page_num in range(1, MAX_FILTER_PAGES + 1):
+                batch_rows = catalog.family_page(page_num)
+                if not batch_rows:
+                    break
+                for row in batch_rows:
+                    if row["id"] not in seen_family:
+                        seen_family.add(row["id"])
+                        family_collected.append(row)
+                if len(family_collected) >= max(12, limit):
+                    break
+            movies = family_collected[:limit]
         elif section == "upcoming":
             movies = catalog.upcoming(limit // 20 + 2)[:limit]
         elif section == "for-you":
@@ -439,13 +1179,13 @@ def title_search(
         return {"items": []}
     catalog, db = _catalog(industry), _database()
     started = time.perf_counter()
-    hashed = movie_search.query_hash(query, industry)
-    cached = db.search_cache_get(hashed, industry, "exact") if db else None
+    hashed = movie_search.query_hash(query, "All")
+    cached = db.search_cache_get(hashed, "All", "exact") if db else None
     try:
         rows = cached if cached is not None else catalog.search(query)
         if cached is None and db:
-            db.search_cache_put(hashed, industry, "exact", rows)
-        _record_search(db, query, industry, "exact", started, cached is not None, len(rows), tmdb_requests=0 if cached is not None else 1)
+            db.search_cache_put(hashed, "All", "exact", rows)
+        _record_search(db, query, "All", "exact", started, cached is not None, len(rows), tmdb_requests=0 if cached is not None else 1)
         ratings.prefetch(_env("TMDB_KEY"), _env("OMDB_API_KEY"), rows, wait_for=0.25, db=db)
         return {"items": rows}
     except RuntimeError:
@@ -454,27 +1194,37 @@ def title_search(
 
 @app.post("/api/search/description")
 def description_search(body: DescriptionSearch, identity: Identity = Depends(current_identity)):
-    query, industry = body.query.strip(), body.industry
+    now = time.time()
+    with _DESC_RATE_LOCK:
+        recent = [ts for ts in _DESC_RATE_WINDOWS.get(identity.user_id, []) if now - ts < 60]
+        if len(recent) >= 20:
+            raise HTTPException(status_code=429, detail="Too many description searches. Please wait a moment.")
+        recent.append(now)
+        _DESC_RATE_WINDOWS[identity.user_id] = recent
+
+    query = body.query.strip()
     if not query:
         raise HTTPException(status_code=422, detail="Enter a description to search.")
-    catalog, db = _catalog(industry), _database()
+    db = _database()
+    # Search across all industries and languages; never filter out results by selected industry.
+    catalog = _catalog("All")
     started = time.perf_counter()
-    hashed = movie_search.query_hash(query, industry)
-    exact_cache = db.search_cache_get(hashed, industry, "exact") if db else None
+    hashed = movie_search.query_hash(query, "All")
+    exact_cache = db.search_cache_get(hashed, "All", "exact") if db else None
     results = exact_cache
     cache_hit = exact_cache is not None
     mode, gemini_requests, tmdb_requests, failed_requests = "exact", 0, 0, 0
     reasons: dict[str, str] = {}
     caption = ""
     try:
-        if results is None:
+        if results is None and len(query) <= 60:
             titles = catalog.search(query)
             exact = [movie for movie in titles if movie["title"].casefold() == query.casefold()
                      or movie["title"].casefold().startswith(query.casefold())]
             if exact:
                 results = exact[:40]
                 if db:
-                    db.search_cache_put(hashed, industry, "exact", results)
+                    db.search_cache_put(hashed, "All", "exact", results)
                 caption = "Exact title and title-prefix matches."
                 tmdb_requests += 1
         if results is None:
@@ -487,8 +1237,18 @@ def description_search(body: DescriptionSearch, identity: Identity = Depends(cur
                 results, reasons, note = people
                 caption = f"Matched by name against cast and director credits. {note}".strip()
                 tmdb_requests += 1
+        if results is None and (catalog.xai_key or catalog.gemini_key):
+            try:
+                ai_matches = catalog.describe_with_ai(query, lambda _: None)
+                if ai_matches:
+                    results = ai_matches
+                    mode = "ai"
+                    caption = "Matched by description using AI suggestions verified against TMDB."
+                    tmdb_requests += len(ai_matches)
+            except RuntimeError:
+                failed_requests += 1
         if results is None:
-            semantic_cache = db.search_cache_get(hashed, industry, "semantic") if db else None
+            semantic_cache = db.search_cache_get(hashed, "All", "semantic") if db else None
             if semantic_cache is not None:
                 semantic_rows, cache_hit = semantic_cache, True
             else:
@@ -496,7 +1256,7 @@ def description_search(body: DescriptionSearch, identity: Identity = Depends(cur
                 if db and catalog.gemini_key:
                     try:
                         semantic_rows, cache_hit = movie_search.semantic_search(
-                            db, catalog.gemini_key, query, industry, 40
+                            db, catalog.gemini_key, query, "All", 40
                         )
                         gemini_requests = 0 if cache_hit else 1
                     except RuntimeError:
@@ -507,37 +1267,21 @@ def description_search(body: DescriptionSearch, identity: Identity = Depends(cur
                 caption = "Gemini semantic matches, ranked by stored movie embeddings."
                 mode = "semantic"
                 tmdb_requests += len(app_ids)
-            if results is None:
-                results = catalog.describe(query, lambda _: None)
-                caption = ("Simple word matching over popular TMDB movies." if catalog.live
-                           else "Simple word matching over sample movies.")
-                mode = "fallback"
+        if results is None:
+            results = catalog.describe(query, lambda _: None)
+            mode = "fallback"
+            if results:
+                caption = ("Matched using TMDB keyword and plot similarity." if catalog.live
+                           else "Matched using sample movie plot similarity.")
+            else:
+                caption = "No matching movies were found for that description. Try adding more plot, genre, or character details."
 
-        matches = list(results[:6])
-        selected = {movie["id"]: movie for movie in matches}
-        if len(selected) < 6:
-            try:
-                for movie in catalog.describe(query, lambda _: None):
-                    selected.setdefault(movie["id"], movie)
-                    if len(selected) >= 6:
-                        break
-            except RuntimeError:
-                pass
-        if len(selected) < 6:
-            try:
-                for movie in catalog.trending():
-                    selected.setdefault(movie["id"], movie)
-                    if len(selected) >= 6:
-                        break
-            except RuntimeError:
-                pass
-        selected_movies = list(selected.values())[:6]
-        for movie in selected_movies[len(matches):]:
-            reasons[movie["id"]] = "Extra pick: not a close match"
-        series = series_of(catalog, matches, {movie["id"] for movie in selected_movies}) if matches else []
-        _record_search(db, query, industry, mode, started, cache_hit, len(selected_movies),
+        selected_movies = list(results[:12])
+        series = series_of(catalog, selected_movies[:6], {movie["id"] for movie in selected_movies}) if selected_movies else []
+        _record_search(db, query, "All", mode, started, cache_hit, len(selected_movies),
                        gemini_requests, tmdb_requests, failed_requests)
-        ratings.prefetch(_env("TMDB_KEY"), _env("OMDB_API_KEY"), selected_movies, wait_for=0.25, db=db)
+        if selected_movies:
+            ratings.prefetch(_env("TMDB_KEY"), _env("OMDB_API_KEY"), selected_movies, wait_for=0.25, db=db)
         return {
             "items": [{"movie": movie, "reason": reasons.get(movie["id"], "")} for movie in selected_movies],
             "caption": caption,
@@ -551,10 +1295,30 @@ def description_search(body: DescriptionSearch, identity: Identity = Depends(cur
 def actors(
     q: str = Query(default="", max_length=200),
     industry: str = "All",
+    industries: str = Query(default="", max_length=400),
     identity: Identity = Depends(current_identity),
 ):
+    query = q.strip()
     try:
-        return {"items": _catalog(industry).actors(q.strip())}
+        if query:
+            return {"items": _catalog("All").actors(query)}
+        target_industries = [
+            item.strip() for item in industries.split(",")
+            if item.strip() in ALL_INDUSTRIES
+        ]
+        if not target_industries and industry == "All":
+            db = _database()
+            if db:
+                try:
+                    profile = db.get_profile(identity.user_id)
+                    if profile and profile.get("preferred_industries"):
+                        target_industries = [
+                            item for item in profile["preferred_industries"]
+                            if item in ALL_INDUSTRIES
+                        ]
+                except RuntimeError:
+                    pass
+        return {"items": _catalog(industry).actors("", industries=target_industries or None)}
     except RuntimeError:
         raise HTTPException(status_code=502, detail="Actor search is temporarily unavailable.") from None
 
@@ -566,11 +1330,84 @@ def actor_movies(
     image: str = "",
     industry: str = "All",
     limit: int = Query(default=30, ge=1, le=100),
+    genres: str = "",
+    era: str = "all",
+    year: int | None = None,
+    language: str = "",
+    country: str = "",
+    min_imdb: float | None = None,
+    min_leep: float | None = None,
+    hidden_gems_only: bool = False,
+    sort_by: str = "default",
+    batch: int = Query(default=0, ge=0, le=20),
     identity: Identity = Depends(current_identity),
 ):
     actor = {"id": _movie_id(actor_id), "name": name[:200], "image": image[:1000]}
+    catalog = _catalog(industry)
+    db = _database()
+    filters = _parse_filter_params(
+        genres=genres, era=era, year=year, language=language, country=country,
+        min_imdb=min_imdb, min_leep=min_leep, hidden_gems_only=hidden_gems_only, sort_by=sort_by,
+    )
+    if _filters_active(filters) or batch > 0:
+        cache_key = (
+            "actor_movies", actor["id"], industry, limit, batch,
+            tuple(filters["selected_genres"]), filters["era"], filters["year"],
+            filters["language"], filters["country"], filters["min_imdb"],
+            filters["min_leep"], filters["hidden_gems_only"], filters["sort_by"], catalog.live,
+        )
+        now = time.time()
+        with _FILTER_CACHE_LOCK:
+            cached = _FILTER_CACHE.get(cache_key)
+            if cached and cached[0] > now:
+                return cached[1]
+        try:
+            target = max(15, limit)
+            collected: list[dict[str, Any]] = []
+            metadata_map: dict[str, dict[str, Any]] = {}
+            seen_ids: set[str] = set()
+            exhausted = False
+            start_page = batch * MAX_FILTER_PAGES + 1
+            for page_num in range(start_page, start_page + MAX_FILTER_PAGES):
+                raw_movies = catalog.movies_of_page(actor, page_num)
+                if not raw_movies:
+                    exhausted = True
+                    break
+                page_rows = [
+                    {"movie": movie, "reason": ""}
+                    for movie in raw_movies if movie["id"] not in seen_ids
+                ]
+                for row in page_rows:
+                    seen_ids.add(row["movie"]["id"])
+                matched, page_meta = _enrich_and_filter_batch(
+                    db,
+                    page_rows,
+                    filters,
+                    skip_biography_genre_check=(section == "trending" and catalog.live),
+                )
+                metadata_map.update(page_meta)
+                collected.extend(matched)
+                if len(collected) >= target:
+                    break
+            sorted_items = _sort_movie_items(collected, metadata_map, filters["sort_by"])
+            payload = {
+                "items": [item["movie"] for item in sorted_items[:limit]],
+                "movie_items": sorted_items[:limit],
+                "has_more": not exhausted and (len(sorted_items) > limit or len(collected) >= target),
+                "exhausted": exhausted,
+                "filter_metadata": {
+                    item["movie"]["id"]: metadata_map[item["movie"]["id"]]
+                    for item in sorted_items[:limit]
+                    if item["movie"]["id"] in metadata_map
+                },
+            }
+            with _FILTER_CACHE_LOCK:
+                _FILTER_CACHE[cache_key] = (now + FILTER_CACHE_TTL, payload)
+            return payload
+        except RuntimeError:
+            raise HTTPException(status_code=502, detail="Actor movies are temporarily unavailable.") from None
     try:
-        return {"items": _catalog(industry).movies_of(actor, limit // 20 + 2)[:limit]}
+        return {"items": catalog.movies_of(actor, limit // 20 + 2)[:limit]}
     except RuntimeError:
         raise HTTPException(status_code=502, detail="Actor movies are temporarily unavailable.") from None
 
@@ -580,6 +1417,16 @@ class RecommendationRequest(BaseModel):
     liked: dict[str, dict[str, Any]] | None = None
     watched: dict[str, dict[str, Any]] | None = None
     limit: int = Field(default=30, ge=1, le=60)
+    genres: str = ""
+    era: str = "all"
+    year: int | None = None
+    language: str = ""
+    country: str = ""
+    min_imdb: float | None = None
+    min_leep: float | None = None
+    hidden_gems_only: bool = False
+    sort_by: str = "default"
+    batch: int = Field(default=0, ge=0, le=20)
 
 
 @app.post("/api/recommendations")
@@ -590,17 +1437,78 @@ def recommendations(body: RecommendationRequest, identity: Identity = Depends(cu
                else _saved_library(identity, db))
     liked = list(body.liked.values()) if body.liked is not None else list(library["liked"].values())
     watched = list(body.watched.values()) if body.watched is not None else list(library["watched"].values())
+    filters = _parse_filter_params(
+        genres=body.genres, era=body.era, year=body.year, language=body.language,
+        country=body.country, min_imdb=body.min_imdb, min_leep=body.min_leep,
+        hidden_gems_only=body.hidden_gems_only, sort_by=body.sort_by,
+    )
+    active_filters = _filters_active(filters) or body.batch > 0
     try:
         if not liked and not watched:
+            if active_filters:
+                target = max(15, body.limit)
+                collected: list[dict[str, Any]] = []
+                metadata_map: dict[str, dict[str, Any]] = {}
+                seen_ids: set[str] = set()
+                exhausted = False
+                start_page = body.batch * MAX_FILTER_PAGES + 1
+                for page_num in range(start_page, start_page + MAX_FILTER_PAGES):
+                    raw_movies = catalog.trending_page("All", page_num)
+                    if not raw_movies:
+                        exhausted = True
+                        break
+                    page_rows = [
+                        {"movie": movie, "reason": ""}
+                        for movie in raw_movies if movie["id"] not in seen_ids
+                    ]
+                    for row in page_rows:
+                        seen_ids.add(row["movie"]["id"])
+                    matched, page_meta = _enrich_and_filter_batch(
+                    db,
+                    page_rows,
+                    filters,
+                    skip_biography_genre_check=(section == "trending" and catalog.live),
+                )
+                    metadata_map.update(page_meta)
+                    collected.extend(matched)
+                    if len(collected) >= target:
+                        break
+                sorted_items = _sort_movie_items(collected, metadata_map, filters["sort_by"])
+                return {
+                    "items": sorted_items[:body.limit],
+                    "note": "Popular movies until you save a few favourites.",
+                    "has_more": not exhausted and (len(sorted_items) > body.limit or len(collected) >= target),
+                    "exhausted": exhausted,
+                    "filter_metadata": {
+                        item["movie"]["id"]: metadata_map[item["movie"]["id"]]
+                        for item in sorted_items[:body.limit]
+                        if item["movie"]["id"] in metadata_map
+                    },
+                }
             items = [{"movie": movie, "reason": ""} for movie in catalog.trending(pages=body.limit // 20 + 2)[:body.limit]]
             return {"items": items, "note": "Popular movies until you save a few favourites."}
+        fetch_limit = 60 if active_filters else body.limit
         if catalog.live:
-            rows, note = personal_picks(catalog, liked or watched, body.limit, lambda _: None)
+            rows, note = personal_picks(catalog, liked or watched, fetch_limit, lambda _: None)
         else:
-            rows, note = mixed_picks(catalog, liked, watched, body.limit), ""
+            rows, note = mixed_picks(catalog, liked, watched, fetch_limit), ""
         seen = {movie["id"] for movie in watched}
-        return {"items": [{"movie": movie, "reason": reason} for movie, reason in rows
-                          if movie["id"] not in seen][:body.limit], "note": note}
+        base_items = [{"movie": movie, "reason": reason} for movie, reason in rows if movie["id"] not in seen]
+        if active_filters:
+            matched, metadata_map = _enrich_and_filter_batch(db, base_items, filters)
+            sorted_items = _sort_movie_items(matched, metadata_map, filters["sort_by"])
+            return {
+                "items": sorted_items[:body.limit],
+                "note": note,
+                "has_more": len(sorted_items) > body.limit,
+                "exhausted": True,
+                "filter_metadata": {
+                    item["movie"]["id"]: metadata_map[item["movie"]["id"]]
+                    for item in sorted_items[:body.limit]
+                    if item["movie"]["id"] in metadata_map
+                },
+            }
+        return {"items": base_items[:body.limit], "note": note}
     except RuntimeError:
         raise HTTPException(status_code=502, detail="Recommendations are temporarily unavailable.") from None
 
@@ -721,6 +1629,8 @@ def admin_read(
                     "automatic": _catalog("All").vault_list(collection, 2)}
         if section == "movies":
             return {"items": db.movies_list(identity.user_id, q)}
+        if section == "bug-reports":
+            return {"items": db.list_bug_reports(identity.user_id)}
         if section == "scores":
             return {
                 "items": db.scores_list(identity.user_id),
@@ -803,6 +1713,8 @@ def admin_action(body: AdminAction, identity: Identity = Depends(current_identit
             db.save_score(identity.user_id, movie, values, explanation, provisional, published)
         elif action == "delete-score":
             db.delete_score(identity.user_id, int(payload["movie_id"]))
+        elif action == "bug_report_status":
+            db.update_bug_report_status(identity.user_id, int(payload["id"]), str(payload["status"]))
         else:
             raise HTTPException(status_code=400, detail="Unknown administrator action.")
         store.clear()

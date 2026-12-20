@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { useAppData } from '../api-context'
 import MovieGrid from '../components/MovieGrid'
 import { PageSkeleton } from '../components/Skeletons'
@@ -13,8 +13,6 @@ type SortValue =
   | 'default'
   | 'newest'
   | 'oldest'
-  | 'audience-high'
-  | 'audience-low'
   | 'reviews-high'
   | 'reviews-low'
   | 'imdb-high'
@@ -22,6 +20,125 @@ type SortValue =
   | 'leep-high'
   | 'leep-low'
   | 'masterpieces'
+
+type ActorItem = {
+  id: string
+  name: string
+  image: string
+  industry?: string
+}
+
+type CachedFilterPayload = {
+  expiresAt: number
+  items: MovieItem[]
+  hasMore: boolean
+  exhausted: boolean
+  metadata: Record<string, MovieFilterMetadata>
+}
+
+const FILTER_CACHE_TTL_MS = 15 * 60 * 1000
+const filterResponseCache = new Map<string, CachedFilterPayload>()
+const actorSuggestionCache = new Map<string, { expiresAt: number; items: ActorItem[] }>()
+
+function SortSelector({
+  value,
+  onChange,
+  reviewCountsAvailable,
+}: {
+  value: SortValue
+  onChange: (next: SortValue) => void
+  reviewCountsAvailable: boolean
+}) {
+  const trackRef = useRef<HTMLDivElement>(null)
+  const prevValueRef = useRef<SortValue>(value)
+  const [indicator, setIndicator] = useState({ x: 0, y: 0, width: 0, height: 0, visible: false })
+  const [switching, setSwitching] = useState(false)
+
+  const options: { value: SortValue; label: string; disabled?: boolean }[] = useMemo(() => [
+    { value: 'default', label: 'Recommended' },
+    { value: 'newest', label: 'Newest' },
+    { value: 'oldest', label: 'Oldest' },
+    { value: 'reviews-high', label: 'Most reviewed', disabled: !reviewCountsAvailable },
+    { value: 'reviews-low', label: 'Least reviewed', disabled: !reviewCountsAvailable },
+    { value: 'imdb-high', label: 'Highest IMDb' },
+    { value: 'imdb-low', label: 'Lowest IMDb' },
+    { value: 'leep-high', label: 'Highest LEEP' },
+    { value: 'leep-low', label: 'Lowest LEEP' },
+    { value: 'masterpieces', label: 'Masterpieces (95+)' },
+  ], [reviewCountsAvailable])
+
+  useLayoutEffect(() => {
+    const track = trackRef.current
+    if (!track) return
+    const active = track.querySelector<HTMLButtonElement>('[aria-checked="true"]')
+    if (!active) {
+      setIndicator((current) => ({ ...current, visible: false }))
+      return
+    }
+    const measure = () => {
+      setIndicator({
+        x: active.offsetLeft,
+        y: active.offsetTop,
+        width: active.offsetWidth,
+        height: active.offsetHeight,
+        visible: true,
+      })
+    }
+    measure()
+    const changed = prevValueRef.current !== value
+    prevValueRef.current = value
+    let timer: number | undefined
+    if (changed) {
+      setSwitching(true)
+      timer = window.setTimeout(() => setSwitching(false), 440)
+    }
+    const observer = new ResizeObserver(measure)
+    observer.observe(track)
+    return () => {
+      observer.disconnect()
+      if (timer !== undefined) window.clearTimeout(timer)
+    }
+  }, [value, options])
+
+  return (
+    <div className="sort-selector-group">
+      <span className="sort-selector-label" id="sort-by-label">Sort by</span>
+      <div
+        className={`sort-selector${switching ? ' is-switching' : ''}`}
+        role="radiogroup"
+        aria-labelledby="sort-by-label"
+        ref={trackRef}
+      >
+        <span
+          className="sort-capsule-indicator"
+          aria-hidden="true"
+          style={{
+            transform: `translate3d(${indicator.x}px, ${indicator.y}px, 0)`,
+            width: `${indicator.width}px`,
+            height: `${indicator.height}px`,
+            opacity: indicator.visible ? 1 : 0,
+          }}
+        />
+        {options.map((option) => {
+          const checked = value === option.value
+          return (
+            <button
+              key={option.value}
+              type="button"
+              role="radio"
+              aria-checked={checked}
+              disabled={option.disabled}
+              className={`sort-option${checked ? ' active' : ''}`}
+              onClick={() => onChange(option.value)}
+            >
+              {option.label}
+            </button>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
 
 function normalizedGenre(value: string) {
   return value.toLowerCase().replace(/[^a-z0-9]/g, '')
@@ -41,16 +158,44 @@ function matchesGenre(movieGenres: string[] | undefined, selected: string[]) {
 const pages = {
   trending: { title: 'Trending', subtitle: 'Discover the films people are watching and talking about.' },
   'for-you': { title: 'For You', subtitle: 'Recommendations shaped around the films you like.' },
+  family: { title: 'Family Movies', subtitle: 'Popular family-friendly films across your favourite industries.' },
   'by-actor': { title: 'By Actor', subtitle: 'Find films through the performers you enjoy.' },
   'by-description': { title: 'By Description', subtitle: 'Describe a plot, genre or mood to find a matching film.' },
   upcoming: { title: 'Upcoming', subtitle: 'Keep track of films expected to arrive soon.' },
   'liked-movies': { title: 'Liked Movies', subtitle: 'Your personal collection of saved films.' },
 } as const
 
+function ActorPortrait({ name, image }: { name: string; image?: string }) {
+  const [failed, setFailed] = useState(false)
+  const initials = name
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((part) => part[0]?.toUpperCase() || '')
+    .join('') || 'A'
+  if (!image || failed) {
+    return (
+      <div className="actor-initials-fallback" aria-hidden="true">
+        {initials}
+      </div>
+    )
+  }
+  return (
+    <img
+      src={image}
+      alt={name}
+      loading="lazy"
+      width="100"
+      height="100"
+      onError={() => setFailed(true)}
+    />
+  )
+}
+
 type DiscoveryPageId = keyof typeof pages
 
 export default function DiscoveryPage({ page }: { page: DiscoveryPageId }) {
-  const { request, industry, library, openMovie } = useAppData()
+  const { request, profile, industry, library, openMovie, forYouStale, clearForYouStale } = useAppData()
   const [items, setItems] = useState<MovieItem[]>([])
   const [series, setSeries] = useState<MovieItem[]>([])
   const [selectedGenres, setSelectedGenres] = useState<string[]>([])
@@ -68,14 +213,28 @@ export default function DiscoveryPage({ page }: { page: DiscoveryPageId }) {
   const [query, setQuery] = useState('')
   const [description, setDescription] = useState('')
   const [descriptionSearched, setDescriptionSearched] = useState(false)
-  const [actor, setActor] = useState<{ id: string; name: string; image: string } | null>(null)
-  const [actors, setActors] = useState<{ id: string; name: string; image: string }[]>([])
+  const [actor, setActor] = useState<ActorItem | null>(null)
+  const [actors, setActors] = useState<ActorItem[]>([])
   const [caption, setCaption] = useState('')
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
   const [limit, setLimit] = useState(30)
+  const [batch, setBatch] = useState(0)
+  const [serverHasMore, setServerHasMore] = useState(false)
+  const [serverExhausted, setServerExhausted] = useState(false)
+  const [nextPageCursor, setNextPageCursor] = useState<number | null>(null)
   const maxLimit = page === 'for-you' ? 60 : 100
   const fetchLimit = Math.min(limit + 1, maxLimit)
+
+  const isFiltering = selectedGenres.length > 0
+    || releaseMonth !== 'All months'
+    || releaseEra !== 'all'
+    || sortBy !== 'default'
+    || Boolean(country || language || releaseYear || minimumImdb || minimumLeep)
+    || hiddenGemsOnly
+
+  const serverFiltersActive = isFiltering && (page === 'trending' || page === 'upcoming' || page === 'for-you' || page === 'family' || (page === 'by-actor' && Boolean(actor)))
+
   const savedSignature = page === 'for-you'
     ? `${Object.keys(library.liked).sort().join(',')}|${Object.keys(library.watched).sort().join(',')}`
     : page === 'liked-movies' ? Object.keys(library.liked).sort().join(',') : ''
@@ -83,11 +242,152 @@ export default function DiscoveryPage({ page }: { page: DiscoveryPageId }) {
     () => page === 'for-you' ? { liked: library.liked, watched: library.watched } : null,
     [library.liked, library.watched, page],
   )
+  const preferredIndustriesParam = industry === 'All' && profile?.profile?.preferred_industries?.length
+    ? profile.profile.preferred_industries.join(',')
+    : ''
+
+  const filterKey = useMemo(() => JSON.stringify({
+    page,
+    industry,
+    actorId: actor?.id || '',
+    selectedGenres: [...selectedGenres].sort(),
+    releaseMonth,
+    releaseEra,
+    sortBy,
+    country,
+    language,
+    releaseYear,
+    minimumImdb,
+    minimumLeep,
+    hiddenGemsOnly,
+    savedSignature,
+    batch,
+    limit,
+  }), [actor?.id, batch, country, hiddenGemsOnly, industry, language, limit, minimumImdb, minimumLeep, page, releaseEra, releaseMonth, releaseYear, savedSignature, selectedGenres, sortBy])
+
+  const filterQueryParams = useMemo(() => {
+    const params = new URLSearchParams()
+    if (selectedGenres.length) params.set('genres', selectedGenres.join(','))
+    if (releaseEra !== 'all') params.set('era', releaseEra)
+    if (releaseYear) params.set('year', releaseYear)
+    if (language) params.set('language', language)
+    if (country) params.set('country', country)
+    if (releaseMonth !== 'All months') params.set('release_month', releaseMonth)
+    if (minimumImdb && Number.isFinite(Number(minimumImdb))) params.set('min_imdb', minimumImdb)
+    if (minimumLeep && Number.isFinite(Number(minimumLeep))) params.set('min_leep', minimumLeep)
+    if (hiddenGemsOnly) params.set('hidden_gems_only', 'true')
+    if (sortBy !== 'default') params.set('sort_by', sortBy)
+    if (batch > 0) params.set('batch', String(batch))
+    return params
+  }, [batch, country, hiddenGemsOnly, language, minimumImdb, minimumLeep, releaseEra, releaseMonth, releaseYear, selectedGenres, sortBy])
+
+  useEffect(() => {
+    if (page === 'liked-movies' || page === 'by-actor' || page === 'by-description') return
+
+    if (page === 'for-you' && forYouStale) {
+      for (const key of filterResponseCache.keys()) {
+        if (key.includes('"page":"for-you"')) filterResponseCache.delete(key)
+      }
+      clearForYouStale()
+    }
+
+    const cached = filterResponseCache.get(filterKey)
+    if (cached && cached.expiresAt > Date.now()) {
+      setItems((prev) => {
+        if (batch === 0) return cached.items
+        const existing = new Map(prev.map((row) => [row.movie.id, row]))
+        for (const row of cached.items) existing.set(row.movie.id, row)
+        return [...existing.values()]
+      })
+      if (Object.keys(cached.metadata).length > 0) {
+        setFilterMetadata((prev) => ({ ...prev, ...cached.metadata }))
+      }
+      setServerHasMore(cached.hasMore)
+      setServerExhausted(cached.exhausted)
+      setError('')
+      setLoading(false)
+      return
+    }
+
+    const controller = new AbortController()
+    setLoading(true)
+    if (batch === 0) {
+      setItems([])
+      setNextPageCursor(null)
+    }
+    const requestLimit = serverFiltersActive ? Math.max(15, Math.min(limit, maxLimit)) : fetchLimit
+    const params = new URLSearchParams({ industry, limit: String(requestLimit) })
+    if (serverFiltersActive) {
+      filterQueryParams.forEach((val, key) => params.set(key, val))
+    }
+
+    const trendingParams = new URLSearchParams({
+      industry,
+      limit: String(requestLimit),
+      page: String(batch === 0 ? 1 : (nextPageCursor ?? batch * 5 + 1)),
+    })
+    filterQueryParams.forEach((val, key) => {
+      if (key !== 'batch') trendingParams.set(key, val)
+    })
+
+    const load = page === 'for-you'
+      ? request<{ items: MovieItem[]; has_more?: boolean; exhausted?: boolean; next_page?: number | null; filter_metadata?: Record<string, MovieFilterMetadata> }>('/api/recommendations', {
+          method: 'POST',
+          body: JSON.stringify({
+            industry,
+            ...recommendationLibrary,
+            limit: requestLimit,
+            ...(serverFiltersActive ? Object.fromEntries(filterQueryParams.entries()) : {}),
+            ...(serverFiltersActive && minimumImdb ? { min_imdb: Number(minimumImdb) } : {}),
+            ...(serverFiltersActive && minimumLeep ? { min_leep: Number(minimumLeep) } : {}),
+            ...(serverFiltersActive && releaseYear ? { year: Number(releaseYear) } : {}),
+            hidden_gems_only: hiddenGemsOnly,
+            batch,
+          }),
+          signal: controller.signal,
+        })
+      : page === 'trending' && serverFiltersActive
+        ? request<{ items: MovieItem[]; has_more?: boolean; exhausted?: boolean; next_page?: number | null; filter_metadata?: Record<string, MovieFilterMetadata> }>(`/api/trending?${trendingParams}`, { signal: controller.signal })
+        : request<{ items: MovieItem[]; has_more?: boolean; exhausted?: boolean; next_page?: number | null; filter_metadata?: Record<string, MovieFilterMetadata> }>(`/api/home/${page}?${params}`, { signal: controller.signal })
+    load
+      .then((response) => {
+        const nextItems = response.items || []
+        const hasMore = Boolean(response.has_more)
+        const exhausted = Boolean(response.exhausted)
+        const meta = response.filter_metadata || {}
+        setNextPageCursor(response.next_page ?? null)
+        filterResponseCache.set(filterKey, {
+          expiresAt: Date.now() + FILTER_CACHE_TTL_MS,
+          items: nextItems,
+          hasMore,
+          exhausted,
+          metadata: meta,
+        })
+        setItems((prev) => {
+          if (batch === 0) return nextItems
+          const existing = new Map(prev.map((row) => [row.movie.id, row]))
+          for (const row of nextItems) existing.set(row.movie.id, row)
+          return [...existing.values()]
+        })
+        if (Object.keys(meta).length > 0) {
+          setFilterMetadata((prev) => ({ ...prev, ...meta }))
+        }
+        setServerHasMore(hasMore)
+        setServerExhausted(exhausted)
+        setError('')
+      })
+      .catch((reason: unknown) => {
+        if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : 'Content could not be loaded.')
+      })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false) })
+    return () => controller.abort()
+  }, [batch, clearForYouStale, fetchLimit, filterKey, filterQueryParams, forYouStale, hiddenGemsOnly, industry, limit, maxLimit, minimumImdb, minimumLeep, nextPageCursor, page, recommendationLibrary, releaseYear, request, savedSignature, serverFiltersActive])
+
   const sourceItems = useMemo<MovieItem[]>(
     () => page === 'liked-movies'
       ? Object.values(library.liked).map((movie) => ({ movie }))
-      : items.slice(0, limit),
-    [items, library.liked, limit, page],
+      : serverFiltersActive ? items : items.slice(0, limit),
+    [items, library.liked, limit, page, serverFiltersActive],
   )
   const filterMovieIds = useMemo(
     () => [...new Set(sourceItems.map(({ movie }) => movie.id))].slice(0, 100),
@@ -100,41 +400,18 @@ export default function DiscoveryPage({ page }: { page: DiscoveryPageId }) {
   )
 
   useEffect(() => {
-    if (page === 'liked-movies' || page === 'by-actor' || page === 'by-description') return
-
-    const controller = new AbortController()
-    setLoading(true)
-    const params = new URLSearchParams({ industry, limit: String(fetchLimit) })
-    const load = page === 'for-you'
-      ? request<{ items: MovieItem[] }>('/api/recommendations', {
-          method: 'POST',
-          body: JSON.stringify({ industry, ...recommendationLibrary, limit: fetchLimit }),
-          signal: controller.signal,
-        })
-      : request<{ items: MovieItem[] }>(`/api/home/${page}?${params}`, { signal: controller.signal })
-    load
-      .then((response) => {
-        setItems(response.items || [])
-        setError('')
-      })
-      .catch((reason: unknown) => {
-        if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : 'Content could not be loaded.')
-      })
-      .finally(() => { if (!controller.signal.aborted) setLoading(false) })
-    return () => controller.abort()
-  }, [fetchLimit, industry, page, recommendationLibrary, request, savedSignature])
-
-  useEffect(() => {
     if (!filterMovieIdsKey) return
+    const missingIds = filterMovieIdsKey.split(',').filter((id) => filterMetadata[id] === undefined)
+    if (!missingIds.length) return
     const controller = new AbortController()
     request<{ items: Record<string, MovieFilterMetadata> }>('/api/movies/filter-metadata', {
       method: 'POST',
-      body: JSON.stringify({ movie_ids: filterMovieIdsKey.split(',') }),
+      body: JSON.stringify({ movie_ids: missingIds }),
       signal: controller.signal,
     })
       .then((response) => {
         if (!controller.signal.aborted) {
-          setFilterMetadata(response.items || {})
+          setFilterMetadata((prev) => ({ ...prev, ...(response.items || {}) }))
           setFilterMetadataError('')
         }
       })
@@ -144,40 +421,113 @@ export default function DiscoveryPage({ page }: { page: DiscoveryPageId }) {
         }
       })
     return () => controller.abort()
-  }, [filterMovieIdsKey, request])
+  }, [filterMetadata, filterMovieIdsKey, request])
 
   useEffect(() => {
     if (page !== 'by-actor' || actor) return
+    const trimmed = query.trim()
+    const cacheKey = `${industry}|${preferredIndustriesParam}`
+    if (!trimmed) {
+      const cached = actorSuggestionCache.get(cacheKey)
+      if (cached && cached.expiresAt > Date.now()) {
+        setActors(cached.items)
+        setError('')
+        return
+      }
+    }
     const controller = new AbortController()
     const timer = window.setTimeout(() => {
-      const params = new URLSearchParams({ q: query, industry })
-      request<{ items: typeof actors }>(`/api/actors?${params}`, { signal: controller.signal })
-        .then((response) => { setActors(response.items || []); setError('') })
+      const params = new URLSearchParams({ q: query })
+      if (!trimmed) {
+        params.set('industry', industry)
+        if (preferredIndustriesParam) {
+          params.set('industries', preferredIndustriesParam)
+        }
+      }
+      request<{ items: ActorItem[] }>(`/api/actors?${params}`, { signal: controller.signal })
+        .then((response) => {
+          const nextActors = response.items || []
+          if (!trimmed) {
+            actorSuggestionCache.set(cacheKey, {
+              expiresAt: Date.now() + FILTER_CACHE_TTL_MS,
+              items: nextActors,
+            })
+          }
+          setActors(nextActors)
+          setError('')
+        })
         .catch((reason: unknown) => {
           if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : 'Actor search is unavailable.')
         })
-    }, 250)
+    }, trimmed ? 250 : 0)
     return () => { window.clearTimeout(timer); controller.abort() }
-  }, [actor, industry, page, query, request])
+  }, [actor, industry, page, preferredIndustriesParam, query, request])
 
   useEffect(() => {
     if (page !== 'by-actor' || !actor) return
+
+    const cached = filterResponseCache.get(filterKey)
+    if (cached && cached.expiresAt > Date.now()) {
+      setItems((prev) => {
+        if (batch === 0) return cached.items
+        const existing = new Map(prev.map((row) => [row.movie.id, row]))
+        for (const row of cached.items) existing.set(row.movie.id, row)
+        return [...existing.values()]
+      })
+      setServerHasMore(cached.hasMore)
+      setServerExhausted(cached.exhausted)
+      setError('')
+      setLoading(false)
+      return
+    }
+
     const controller = new AbortController()
     setLoading(true)
+    const requestLimit = serverFiltersActive ? Math.max(15, Math.min(limit, maxLimit)) : fetchLimit
     const params = new URLSearchParams({
       name: actor.name,
       image: actor.image,
       industry,
-      limit: String(fetchLimit),
+      limit: String(requestLimit),
     })
-    request<{ items: Movie[] }>(`/api/actors/${encodeURIComponent(actor.id)}/movies?${params}`, { signal: controller.signal })
-      .then((response) => { setItems((response.items || []).map((movie) => ({ movie }))); setError('') })
+    if (serverFiltersActive) {
+      filterQueryParams.forEach((val, key) => params.set(key, val))
+    }
+    request<{ items: Movie[]; movie_items?: MovieItem[]; has_more?: boolean; exhausted?: boolean; filter_metadata?: Record<string, MovieFilterMetadata> }>(
+      `/api/actors/${encodeURIComponent(actor.id)}/movies?${params}`,
+      { signal: controller.signal },
+    )
+      .then((response) => {
+        const nextItems = response.movie_items || (response.items || []).map((movie) => ({ movie }))
+        const hasMore = Boolean(response.has_more)
+        const exhausted = Boolean(response.exhausted)
+        const meta = response.filter_metadata || {}
+        filterResponseCache.set(filterKey, {
+          expiresAt: Date.now() + FILTER_CACHE_TTL_MS,
+          items: nextItems,
+          hasMore,
+          exhausted,
+          metadata: meta,
+        })
+        setItems((prev) => {
+          if (batch === 0) return nextItems
+          const existing = new Map(prev.map((row) => [row.movie.id, row]))
+          for (const row of nextItems) existing.set(row.movie.id, row)
+          return [...existing.values()]
+        })
+        if (Object.keys(meta).length > 0) {
+          setFilterMetadata((prev) => ({ ...prev, ...meta }))
+        }
+        setServerHasMore(hasMore)
+        setServerExhausted(exhausted)
+        setError('')
+      })
       .catch((reason: unknown) => {
         if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : 'Actor movies are unavailable.')
       })
       .finally(() => { if (!controller.signal.aborted) setLoading(false) })
     return () => controller.abort()
-  }, [actor, fetchLimit, industry, page, request])
+  }, [actor, batch, fetchLimit, filterKey, filterQueryParams, industry, limit, maxLimit, page, request, serverFiltersActive])
 
   async function searchDescription(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -192,7 +542,7 @@ export default function DiscoveryPage({ page }: { page: DiscoveryPageId }) {
     try {
       const response = await request<{ items: MovieItem[]; caption: string; series: MovieItem[] }>('/api/search/description', {
         method: 'POST',
-        body: JSON.stringify({ query: description.trim(), industry }),
+        body: JSON.stringify({ query: description.trim() }),
       })
       setItems(response.items || [])
       setCaption(response.caption || '')
@@ -214,13 +564,9 @@ export default function DiscoveryPage({ page }: { page: DiscoveryPageId }) {
   const years = [...new Set(sourceItems.map(({ movie }) => movie.year).filter((value): value is number => Number.isInteger(value)))].sort((a, b) => b - a)
   const canShowMovieGrid = (page !== 'by-actor' || Boolean(actor))
     && (page !== 'by-description' || descriptionSearched)
-  const reviewCountsAvailable = sourceItems.some(({ movie }) => activeFilterMetadata[movie.id]?.review_count != null)
-  const isFiltering = selectedGenres.length > 0
-    || releaseMonth !== 'All months'
-    || releaseEra !== 'all'
-    || sortBy !== 'default'
-    || Boolean(country || language || releaseYear || minimumImdb || minimumLeep)
-    || hiddenGemsOnly
+  const reviewCountsAvailable = sourceItems.some(({ movie }) =>
+    activeFilterMetadata[movie.id]?.review_count != null || movie.votes != null,
+  )
   const parsedMinImdb = minimumImdb && Number.isFinite(Number(minimumImdb)) ? Number(minimumImdb) : null
   const parsedMinLeep = minimumLeep && Number.isFinite(Number(minimumLeep)) ? Number(minimumLeep) : null
 
@@ -228,7 +574,10 @@ export default function DiscoveryPage({ page }: { page: DiscoveryPageId }) {
     const { movie } = item
     const metadata = activeFilterMetadata[movie.id] || {}
     const imdb = item.rating?.rating ?? movie.imdb_rating ?? movie.gem?.imdb_rating
-    if (!matchesGenre(movie.genres, selectedGenres)) return false
+    const genresForClientCheck = (page === 'trending' && serverFiltersActive)
+      ? selectedGenres.filter((g) => g !== 'Biography')
+      : selectedGenres
+    if (!matchesGenre(movie.genres, genresForClientCheck)) return false
     if (country && movie.country !== country) return false
     if (language && movie.lang !== language) return false
     if (releaseYear && String(movie.year || '') !== releaseYear) return false
@@ -237,7 +586,11 @@ export default function DiscoveryPage({ page }: { page: DiscoveryPageId }) {
     if (hiddenGemsOnly && !metadata.hidden_gem) return false
     if (releaseEra === 'recent' && (!movie.year || movie.year < new Date().getFullYear() - 5)) return false
     if (releaseEra === 'classic' && (!movie.year || movie.year > new Date().getFullYear() - 25)) return false
-    if (sortBy === 'masterpieces' && (metadata.leep_score == null || metadata.leep_score < 95)) return false
+    if (sortBy === 'masterpieces' && (
+      metadata.leep_score == null
+      || metadata.leep_score < 95
+      || (metadata.leep_status || 'Verified') !== 'Verified'
+    )) return false
     if (sortBy === 'leep-high' && metadata.leep_score == null) return false
     if (sortBy === 'leep-low' && metadata.leep_score == null) return false
     if (releaseMonth !== 'All months' && page === 'upcoming') {
@@ -248,16 +601,13 @@ export default function DiscoveryPage({ page }: { page: DiscoveryPageId }) {
     }
     return true
   })
-  const ratingValue = (item: MovieItem) => item.movie.rating
   const imdbValue = (item: MovieItem) => item.rating?.rating ?? item.movie.imdb_rating ?? item.movie.gem?.imdb_rating
-  const reviewValue = (item: MovieItem) => activeFilterMetadata[item.movie.id]?.review_count
+  const reviewValue = (item: MovieItem) => activeFilterMetadata[item.movie.id]?.review_count ?? item.movie.votes
   const scoreValue = (item: MovieItem) => activeFilterMetadata[item.movie.id]?.leep_score
   const sortedItems = [...visibleItems]
   const sortByValues: Partial<Record<SortValue, (item: MovieItem) => number | null | undefined>> = {
     newest: (item) => item.movie.date ? new Date(`${item.movie.date}T00:00:00`).getTime() : item.movie.year,
     oldest: (item) => item.movie.date ? new Date(`${item.movie.date}T00:00:00`).getTime() : item.movie.year,
-    'audience-high': ratingValue,
-    'audience-low': ratingValue,
     'reviews-high': reviewValue,
     'reviews-low': reviewValue,
     'imdb-high': imdbValue,
@@ -267,7 +617,7 @@ export default function DiscoveryPage({ page }: { page: DiscoveryPageId }) {
   }
   const sortValue = sortByValues[sortBy]
   if (sortValue) {
-    const descending = ['newest', 'audience-high', 'reviews-high', 'imdb-high', 'leep-high'].includes(sortBy)
+    const descending = ['newest', 'reviews-high', 'imdb-high', 'leep-high'].includes(sortBy)
     sortedItems.sort((left, right) => {
       const leftValue = sortValue(left)
       const rightValue = sortValue(right)
@@ -275,6 +625,12 @@ export default function DiscoveryPage({ page }: { page: DiscoveryPageId }) {
       if (rightValue == null) return -1
       return descending ? rightValue - leftValue : leftValue - rightValue
     })
+  }
+
+  function resetPagination(nextGenreCount?: number) {
+    const genreCount = nextGenreCount ?? selectedGenres.length
+    setBatch(0)
+    setLimit(page === 'trending' && genreCount > 0 ? 20 : 30)
   }
 
   function clearFilters() {
@@ -288,6 +644,7 @@ export default function DiscoveryPage({ page }: { page: DiscoveryPageId }) {
     setMinimumImdb('')
     setMinimumLeep('')
     setHiddenGemsOnly(false)
+    resetPagination()
   }
 
   const selectedFilterLabels = [
@@ -302,6 +659,38 @@ export default function DiscoveryPage({ page }: { page: DiscoveryPageId }) {
     ...(releaseMonth !== 'All months' ? [`Release: ${releaseMonth}`] : []),
     ...(sortBy !== 'default' ? [`Sort: ${sortBy.replace('-', ' ')}`] : []),
   ]
+
+  const displayedItems = (serverFiltersActive ? sortedItems : sortedItems.slice(0, limit)).map((item) => {
+    const meta = activeFilterMetadata[item.movie.id]
+    if (meta?.leep_score != null && !item.movie.score) {
+      return {
+        ...item,
+        movie: {
+          ...item.movie,
+          score: {
+            final: meta.leep_score,
+            classification: null,
+            parameters: {},
+            explanation: '',
+            provisional: meta.leep_status !== 'Verified',
+            audience_confidence: meta.leep_status === 'Verified' ? 'established' : 'provisional',
+            audience_confidence_details: {},
+          },
+        },
+      }
+    }
+    return item
+  })
+  const canShowMore = serverFiltersActive
+    ? serverHasMore
+    : (page === 'liked-movies' ? sortedItems.length > limit : items.length > limit && limit < maxLimit)
+  const fewerThanFifteenNotice = isFiltering
+    && !loading
+    && canShowMovieGrid
+    && !error
+    && displayedItems.length > 0
+    && displayedItems.length < 15
+    && (serverExhausted || !serverFiltersActive)
 
   return (
     <section className="content-page">
@@ -324,33 +713,26 @@ export default function DiscoveryPage({ page }: { page: DiscoveryPageId }) {
                     type="button"
                     key={value}
                     aria-pressed={selected}
-                    onClick={() => setSelectedGenres((current) => selected
-                      ? current.filter((genre) => genre !== value)
-                      : [...current, value])}
+                    onClick={() => {
+                      const nextGenres = selected
+                        ? selectedGenres.filter((genre) => genre !== value)
+                        : [...selectedGenres, value]
+                      resetPagination(nextGenres.length)
+                      setSelectedGenres(nextGenres)
+                    }}
                   >{value}</button>
                 )
               })}
             </div>
           </div>
+          <SortSelector
+            value={sortBy}
+            onChange={(nextSort) => { resetPagination(); setSortBy(nextSort) }}
+            reviewCountsAvailable={reviewCountsAvailable}
+          />
           <div className="advanced-filters">
-            <label>Sort by
-              <select value={sortBy} onChange={(event) => setSortBy(event.target.value as SortValue)}>
-                <option value="default">Recommended order</option>
-                <option value="newest">Newest releases</option>
-                <option value="oldest">Oldest releases</option>
-                <option value="audience-high">Highest audience rating</option>
-                <option value="audience-low">Lowest audience rating</option>
-                <option value="reviews-high" disabled={!reviewCountsAvailable}>Most reviewed{reviewCountsAvailable ? ' (cached TMDB reviews)' : ' (data unavailable)'}</option>
-                <option value="reviews-low" disabled={!reviewCountsAvailable}>Least reviewed{reviewCountsAvailable ? ' (cached TMDB reviews)' : ' (data unavailable)'}</option>
-                <option value="imdb-high">Highest IMDb rating</option>
-                <option value="imdb-low">Lowest IMDb rating</option>
-                <option value="leep-high">Highest LEEP score</option>
-                <option value="leep-low">Lowest LEEP score</option>
-                <option value="masterpieces">Masterpieces (95+)</option>
-              </select>
-            </label>
             <label>Release era
-              <select value={releaseEra} onChange={(event) => setReleaseEra(event.target.value)}>
+              <select value={releaseEra} onChange={(event) => { resetPagination(); setReleaseEra(event.target.value) }}>
                 <option value="all">Any release date</option>
                 <option value="recent">Recent movies (last 5 years)</option>
                 <option value="classic">Classic movies (25+ years)</option>
@@ -358,50 +740,54 @@ export default function DiscoveryPage({ page }: { page: DiscoveryPageId }) {
             </label>
             {page === 'upcoming' && (
               <label>Release month
-                <select value={releaseMonth} onChange={(event) => setReleaseMonth(event.target.value)}>
+                <select value={releaseMonth} onChange={(event) => { resetPagination(); setReleaseMonth(event.target.value) }}>
                   <option>All months</option>{upcomingMonths.map((value) => <option key={value}>{value}</option>)}
                 </select>
               </label>
             )}
             {countries.length > 0 && (
               <label>Country
-                <select value={country} onChange={(event) => setCountry(event.target.value)}>
+                <select value={country} onChange={(event) => { resetPagination(); setCountry(event.target.value) }}>
                   <option value="">All countries</option>{countries.map((value) => <option key={value}>{value}</option>)}
                 </select>
               </label>
             )}
             {languages.length > 0 && (
               <label>Language
-                <select value={language} onChange={(event) => setLanguage(event.target.value)}>
+                <select value={language} onChange={(event) => { resetPagination(); setLanguage(event.target.value) }}>
                   <option value="">All languages</option>{languages.map((value) => <option key={value} value={value}>{value.toUpperCase()}</option>)}
                 </select>
               </label>
             )}
             {years.length > 0 && (
               <label>Release year
-                <select value={releaseYear} onChange={(event) => setReleaseYear(event.target.value)}>
+                <select value={releaseYear} onChange={(event) => { resetPagination(); setReleaseYear(event.target.value) }}>
                   <option value="">All years</option>{years.map((value) => <option key={value}>{value}</option>)}
                 </select>
               </label>
             )}
             <label>Minimum IMDb rating
-              <input type="number" min="0" max="10" step="0.1" value={minimumImdb} onChange={(event) => setMinimumImdb(event.target.value)} placeholder="Any" />
+              <input type="number" min="0" max="10" step="0.1" value={minimumImdb} onChange={(event) => { resetPagination(); setMinimumImdb(event.target.value) }} placeholder="Any" />
             </label>
             <label>Minimum LEEP score
-              <input type="number" min="0" max="100" step="1" value={minimumLeep} onChange={(event) => setMinimumLeep(event.target.value)} placeholder="Any" />
+              <input type="number" min="0" max="100" step="1" value={minimumLeep} onChange={(event) => { resetPagination(); setMinimumLeep(event.target.value) }} placeholder="Any" />
             </label>
             <label className="filter-checkbox">
-              <input type="checkbox" checked={hiddenGemsOnly} onChange={(event) => setHiddenGemsOnly(event.target.checked)} />
+              <input type="checkbox" checked={hiddenGemsOnly} onChange={(event) => { resetPagination(); setHiddenGemsOnly(event.target.checked) }} />
               Hidden Gems only
             </label>
-            {!reviewCountsAvailable && <span className="filter-data-note">Review counts aren’t stored for these movies, so review-volume sorting is unavailable.</span>}
           </div>
-          {(isFiltering || selectedFilterLabels.length > 0) && (
+          {(isFiltering || selectedFilterLabels.length > 0) && !loading && (
             <div className="selected-filters" aria-live="polite">
-              <span>{visibleItems.length} matching movies</span>
+              <span>{displayedItems.length} matching movies</span>
               {selectedFilterLabels.map((label) => <span className="selected-filter-tag" key={label}>{label}</span>)}
               <button type="button" className="clear-filters-button" onClick={clearFilters}>Clear all filters</button>
             </div>
+          )}
+          {fewerThanFifteenNotice && (
+            <p className="muted-copy filter-data-note" role="status">
+              Only {displayedItems.length} movie{displayedItems.length === 1 ? '' : 's'} match these filters.
+            </p>
           )}
           {filterMetadataError && <p className="muted-copy filter-data-note">Saved LEEP and review-volume data could not be loaded; those filters are unavailable.</p>}
         </section>
@@ -411,13 +797,15 @@ export default function DiscoveryPage({ page }: { page: DiscoveryPageId }) {
           <div className="page-controls">
             <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search actors" aria-label="Search actors" />
           </div>
+          <p className="muted-copy search-scope-note">Search covers all industries</p>
           {error && <p className="error-message" role="alert">{error}</p>}
           {actors.length ? (
             <div className="actor-grid">
               {actors.map((person) => (
-                <button className="actor-card" type="button" key={person.id} onClick={() => { setActor(person); setItems([]); setError('') }}>
-                  <img src={person.image} alt={person.name} loading="lazy" width="100" height="100" />
+                <button className="actor-card" type="button" key={person.id} onClick={() => { setActor(person); setItems([]); resetPagination(); setError('') }}>
+                  <ActorPortrait name={person.name} image={person.image} />
                   <span>{person.name}</span>
+                  {person.industry && <span className="actor-industry-badge">{person.industry}</span>}
                 </button>
               ))}
             </div>
@@ -427,8 +815,11 @@ export default function DiscoveryPage({ page }: { page: DiscoveryPageId }) {
       {page === 'by-actor' && actor && (
         <div className="selected-actor">
           <img src={actor.image} alt={actor.name} width="58" height="58" />
-          <strong>{actor.name}</strong>
-          <button type="button" onClick={() => { setActor(null); setItems([]); setLimit(30) }}>Change actor</button>
+          <div>
+            <strong>{actor.name}</strong>
+            {actor.industry && <div><span className="actor-industry-badge">{actor.industry}</span></div>}
+          </div>
+          <button type="button" onClick={() => { setActor(null); setItems([]); resetPagination() }}>Change actor</button>
         </div>
       )}
       {page === 'by-description' && (
@@ -436,6 +827,7 @@ export default function DiscoveryPage({ page }: { page: DiscoveryPageId }) {
           <label htmlFor="description-query">Your request</label>
           <textarea id="description-query" value={description} onChange={(event) => setDescription(event.target.value)} maxLength={1000} placeholder="A heist thriller directed by Christopher Nolan" />
           <button className="primary-link" type="submit" disabled={loading}>{loading ? 'Searching…' : 'Find matching films'}</button>
+          <p className="muted-copy search-scope-note">Search covers all industries</p>
         </form>
       )}
       {page === 'for-you' && !Object.keys(library.liked).length && !Object.keys(library.watched).length && items.length > 0 && (
@@ -447,7 +839,7 @@ export default function DiscoveryPage({ page }: { page: DiscoveryPageId }) {
         <>
           {canShowMovieGrid && !error && (
             <MovieGrid
-              items={sortedItems.slice(0, limit)}
+              items={displayedItems}
               onOpen={openMovie}
               upcoming={page === 'upcoming'}
               emptyMessage={page === 'liked-movies'
@@ -464,8 +856,21 @@ export default function DiscoveryPage({ page }: { page: DiscoveryPageId }) {
               <MovieGrid items={series} onOpen={openMovie} />
             </section>
           )}
-          {(page === 'liked-movies' ? sortedItems.length > limit : items.length > limit && limit < maxLimit) && (
-            <button className="show-more-button" type="button" onClick={() => setLimit((current) => Math.min(current + 30, maxLimit))}>Show more</button>
+          {canShowMore && (
+            <button
+              className="show-more-button"
+              type="button"
+              disabled={loading}
+              onClick={() => {
+                if (serverFiltersActive) {
+                  setBatch((current) => current + 1)
+                } else {
+                  setLimit((current) => Math.min(current + 30, maxLimit))
+                }
+              }}
+            >
+              {loading ? 'Loading…' : 'Show more'}
+            </button>
           )}
         </>
       )}

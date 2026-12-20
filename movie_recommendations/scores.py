@@ -34,6 +34,12 @@ MIN_LONG_TERM_SPAN_DAYS = 21
 SENTIMENT_PRIOR_PER_CLASS = 1.0
 AGREEMENT_PRIOR = 1.0
 
+METHOD_VERSION = "leep-provisional-v1"
+PROVISIONAL_PRIOR_MEAN = 6.5
+PROVISIONAL_PRIOR_VOTES = 10
+PROVISIONAL_MIN_AUDIENCE_VOTES = 25
+CRAFT_WEIGHT_SUM = 9.0
+
 
 def validate(values):
     """Return seven scores in [0, 10], rounded to one decimal, or raise ValueError."""
@@ -58,13 +64,142 @@ def total(values):
     return round(sum(clean[name] * weight for name, _, weight in PARAMETERS), 2)
 
 
-def classify(score):
-    """Return the published classification for a score from 0 to 100."""
+def classify(score, status="Verified"):
+    """Return the published classification for a score from 0 to 100.
+
+    Provisional scores can never be labelled 'Masterpiece' or 'All-Time Masterpiece'
+    and are capped at 'Highly Recommended'.
+    """
     if isinstance(score, bool) or not isinstance(score, (int, float)) or not isfinite(score):
         raise ValueError("LEEP score needs to be a finite number.")
     if not 0 <= score <= 100:
         raise ValueError("LEEP score must be between 0 and 100.")
-    return next(label for minimum, label in BANDS if score >= minimum)
+    label = next(band_label for minimum, band_label in BANDS if score >= minimum)
+    if str(status).lower() == "provisional" and score >= 80:
+        return "Highly Recommended"
+    return label
+
+
+def audience_confidence_label(vote_count):
+    """Map vote count to confidence label only; vote count never adds score points."""
+    if vote_count is None or isinstance(vote_count, bool):
+        return "Unavailable"
+    count = int(vote_count)
+    if count < PROVISIONAL_MIN_AUDIENCE_VOTES:
+        return "Unavailable"
+    if count >= 1000:
+        return "High"
+    if count >= 100:
+        return "Medium"
+    return "Low"
+
+
+def provisional_audience_score(rating, vote_count, prior_mean=PROVISIONAL_PRIOR_MEAN, prior_votes=PROVISIONAL_PRIOR_VOTES):
+    """Compute Bayesian-smoothed audience score mapped linearly from [3, 9] to [0, 10]."""
+    if rating is None or vote_count is None or isinstance(rating, bool) or isinstance(vote_count, bool):
+        return None, "Unavailable", None
+    count = int(vote_count)
+    if count < PROVISIONAL_MIN_AUDIENCE_VOTES:
+        return None, "Unavailable", None
+    raw_rating = float(rating)
+    if not isfinite(raw_rating) or not 0 <= raw_rating <= 10:
+        return None, "Unavailable", None
+    smoothed = (count * raw_rating + prior_votes * prior_mean) / (count + prior_votes)
+    mapped = max(0.0, min(10.0, ((smoothed - 3.0) / 6.0) * 10.0))
+    return round(mapped, 2), audience_confidence_label(count), round(smoothed, 3)
+
+
+def critic_craft_estimate(metascore=None, rotten_tomatoes=None):
+    """Scale available critic consensus (0-100) to 0-10 for provisional craft parameters."""
+    parts = []
+    sources = []
+    if metascore is not None and not isinstance(metascore, bool):
+        m_val = float(metascore)
+        if isfinite(m_val) and 0 <= m_val <= 100:
+            parts.append(m_val / 10.0)
+            sources.append("Metascore")
+    if rotten_tomatoes is not None and not isinstance(rotten_tomatoes, bool):
+        rt_val = float(rotten_tomatoes)
+        if isfinite(rt_val) and 0 <= rt_val <= 100:
+            parts.append(rt_val / 10.0)
+            sources.append("Rotten Tomatoes")
+    if not parts:
+        return None
+    return {
+        "value": round(sum(parts) / len(parts), 2),
+        "source": " + ".join(sources),
+        "metascore": metascore,
+        "rotten_tomatoes": rotten_tomatoes,
+    }
+
+
+def provisional_leep(
+    rating=None,
+    vote_count=None,
+    rating_source="TMDB",
+    rating_date=None,
+    metascore=None,
+    rotten_tomatoes=None,
+):
+    """Compute a deterministic automatic Provisional LEEP score from real critic and audience data."""
+    critic = critic_craft_estimate(metascore=metascore, rotten_tomatoes=rotten_tomatoes)
+    inputs_used = {
+        "rating": rating,
+        "vote_count": vote_count,
+        "rating_source": rating_source,
+        "rating_date": rating_date,
+        "metascore": metascore,
+        "rotten_tomatoes": rotten_tomatoes,
+    }
+    if critic is None:
+        return {
+            "method_version": METHOD_VERSION,
+            "status": "Provisional",
+            "final_score": None,
+            "classification": None,
+            "confidence": "Unavailable",
+            "parameters": {},
+            "critic_estimate": None,
+            "inputs_used": inputs_used,
+            "explanation": "Not enough data: critic consensus (Metascore or Rotten Tomatoes) is required for a provisional score.",
+        }
+
+    craft_val = critic["value"]
+    craft_params = {
+        name: round(craft_val, 1)
+        for name, _, _ in PARAMETERS
+        if name != "audience"
+    }
+    craft_weighted = sum(craft_params[name] * weight for name, _, weight in PARAMETERS if name != "audience")
+    audience_score, confidence, smoothed_audience = provisional_audience_score(rating, vote_count)
+
+    if audience_score is None:
+        final_score = round(min(100.0, max(0.0, craft_weighted / (CRAFT_WEIGHT_SUM / 10.0))), 2)
+        parameters = {**craft_params, "audience": None}
+        explanation = (
+            f"Provisional score from {critic['source']} critic consensus ({craft_val}/10 across 6 craft parameters), "
+            f"re-weighted to 100 because Audience Appreciation is unavailable (<{PROVISIONAL_MIN_AUDIENCE_VOTES} votes)."
+        )
+    else:
+        parameters = {**craft_params, "audience": audience_score}
+        final_score = round(min(100.0, max(0.0, craft_weighted + audience_score * 1.0)), 2)
+        explanation = (
+            f"Provisional score using {critic['source']} critic consensus ({craft_val}/10) for craft parameters "
+            f"and Bayesian-smoothed {rating_source} audience rating ({smoothed_audience}/10 -> {audience_score}/10; "
+            f"{confidence} confidence from {int(vote_count)} votes)."
+        )
+
+    return {
+        "method_version": METHOD_VERSION,
+        "status": "Provisional",
+        "final_score": final_score,
+        "classification": classify(final_score, status="Provisional"),
+        "confidence": confidence,
+        "parameters": parameters,
+        "critic_estimate": critic,
+        "inputs_used": {**inputs_used, "smoothed_audience": smoothed_audience},
+        "explanation": explanation,
+    }
 
 
 def _wilson_interval(successes, count):

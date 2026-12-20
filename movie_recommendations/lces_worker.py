@@ -10,6 +10,7 @@ import requests
 
 import catalog
 from db import Database
+import omdb
 import scores
 
 GROQ_ENDPOINT = "https://api.groq.com/openai/v1/chat/completions"
@@ -236,6 +237,28 @@ def process_movie(database, job, tmdb_key, groq_key, groq_model):
         "rating": snapshot["vote_average"],
         "vote_count": snapshot["vote_count"],
     } for snapshot in snapshots]
+    if row.get("score_status") == "Provisional":
+        omdb_key = os.environ.get("OMDB_API_KEY", "").strip()
+        omdb_data = {}
+        if omdb_key and row["movies"].get("title"):
+            try:
+                imdb_id = catalog._request(tmdb_key, f"/movie/{tmdb_id}", {}).get("imdb_id")
+                omdb_data = omdb.fetch(omdb_key, imdb_id=imdb_id, title=row["movies"].get("title"), year=row["movies"].get("year")) or {}
+            except (RuntimeError, requests.RequestException):
+                omdb_data = {}
+        latest_snap = snapshots[-1] if snapshots else {}
+        provisional_payload = scores.provisional_leep(
+            rating=latest_snap.get("vote_average"),
+            vote_count=rating_count,
+            rating_source="TMDB",
+            rating_date=latest_snap.get("captured_on") or now.date().isoformat(),
+            metascore=omdb_data.get("metascore"),
+            rotten_tomatoes=omdb_data.get("rotten_tomatoes"),
+        )
+        database.save_provisional_leep(movie_id, provisional_payload)
+        database.update_lces_state(movie_id, last_score_updated_at=now.isoformat())
+        return provisional_payload
+
     audience = scores.audience_appreciation(reviews, audience_snapshots, rating_count)
     result = scores.calculate(row, audience)
 

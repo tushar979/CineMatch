@@ -1,11 +1,16 @@
 """Movie data. Uses TMDB when a key is given, otherwise the fictional sample data."""
 import hashlib
 import json
+import logging
 import math
+import os
+import re
+import threading
 import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
+from pathlib import Path
 
 import requests
 import streamlit as st
@@ -18,12 +23,80 @@ from sample_data import ACTORS, MOVIES, UPCOMING
 IMAGE = "https://image.tmdb.org/t/p/"
 
 # Industry name -> TMDB original language codes.
-INDUSTRIES = {"Bollywood": ["hi"], "South Indian": ["te", "ta", "kn", "ml"], "Hollywood": ["en"],
-              "Russian cinema": ["ru"], "Korean cinema": ["ko"], "Japanese cinema": ["ja"]}
+INDUSTRIES = {
+    "Hindi (Bollywood)": ["hi"],
+    "Telugu": ["te"],
+    "Tamil": ["ta"],
+    "Malayalam": ["ml"],
+    "Kannada": ["kn"],
+    "Marathi": ["mr"],
+    "Bengali": ["bn"],
+    "Punjabi": ["pa"],
+    "Gujarati": ["gu"],
+    "Hollywood": ["en"],
+    "Korean": ["ko"],
+    "Japanese": ["ja"],
+    "Russian": ["ru"],
+}
+
+INDUSTRY_ALIASES = {
+    "Bollywood": "Hindi (Bollywood)",
+    "Korean cinema": "Korean",
+    "Japanese cinema": "Japanese",
+    "Russian cinema": "Russian",
+}
+
+WORLD_LANGUAGES = ["fr", "es", "it", "de", "zh", "fa", "sv", "pt", "tr", "pl", "da"]
+INDIAN_LANGUAGES = ["hi", "ta", "te", "kn", "ml", "mr", "bn", "pa", "gu"]
+def normalize_industry(name):
+    cleaned = str(name or "").strip() or "All"
+    if cleaned == "South Indian":
+        return "Telugu"
+    return INDUSTRY_ALIASES.get(cleaned, cleaned)
 
 
-WORLD_LANGUAGES = ["fr", "es", "it", "de", "ja", "ko", "ru", "zh", "fa", "sv", "pt", "tr", "pl", "da"]
-INDIAN_LANGUAGES = ["hi", "ta", "te", "kn", "ml", "bn", "mr", "pa"]
+INDUSTRY_LANGUAGES = {**INDUSTRIES, "World Cinema": WORLD_LANGUAGES}
+ALL_INDUSTRIES = [*INDUSTRIES.keys(), "World Cinema"]
+
+_ACTOR_CACHE_LOCK = threading.Lock()
+_ACTOR_CACHE = {}  # (live, tuple(industries)) -> (expires_at, actors)
+ACTOR_CACHE_TTL = 900
+ACTOR_TMDB_CACHE_TTL = 7 * 86400
+_ACTOR_TMDB_CACHE_PATH = Path(__file__).resolve().parent / ".actor_tmdb_cache.json"
+_CURATED_ACTORS_PATH = Path(__file__).resolve().parent / "frontend" / "src" / "data" / "curated_actors.json"
+_logger = logging.getLogger(__name__)
+
+
+def _load_curated_actors():
+    try:
+        with open(_CURATED_ACTORS_PATH, encoding="utf-8") as handle:
+            data = json.load(handle)
+        return {k: list(v) for k, v in data.items() if isinstance(v, list)}
+    except (OSError, ValueError):
+        return {}
+
+
+CURATED_ACTORS = _load_curated_actors()
+
+
+def _load_actor_tmdb_cache():
+    try:
+        with open(_ACTOR_TMDB_CACHE_PATH, encoding="utf-8") as handle:
+            data = json.load(handle)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_actor_tmdb_cache(cache_data):
+    try:
+        with open(_ACTOR_TMDB_CACHE_PATH, "w", encoding="utf-8") as handle:
+            json.dump(cache_data, handle, ensure_ascii=False, indent=2)
+    except OSError:
+        pass
+
+
+_ACTOR_TMDB_CACHE = _load_actor_tmdb_cache()
 
 
 def _interleave(lists):
@@ -157,10 +230,10 @@ def _download_library(key, jobs):
 
 # Tried in order. The first is lighter and faster; the second is a backup if it is unavailable.
 GEMINI_MODELS = ["gemini-3.5-flash-lite", "gemini-flash-latest"]
-GEMINI_TIMEOUT = (5, 15)  # seconds to connect, seconds to wait for the reply
+GEMINI_TIMEOUT = (4, 10)  # seconds to connect, seconds to wait for the reply
 
 XAI_MODEL = "grok-4.7"
-XAI_TIMEOUT = (5, 20)
+XAI_TIMEOUT = (4, 10)
 XAI_TITLES_SCHEMA = {
     "type": "object",
     "properties": {
@@ -380,28 +453,51 @@ def _build_index(fingerprint, _documents):
 
 
 class Catalog:
-    def __init__(self, key="", industry="All", gemini_key="", xai_key=""):
+    def __init__(self, key="", industry="All", gemini_key="", xai_key="", preferred_industries=None):
         self.gemini_key = gemini_key
         self.xai_key = xai_key
         self.key = key
         self.live = bool(key)
-        self.industry = industry
+        self.industry = normalize_industry(industry)
+        self.preferred_industries = [
+            normalize_industry(item) for item in (preferred_industries or [])
+            if normalize_industry(item) in INDUSTRY_LANGUAGES
+        ]
 
     def _local(self, movies):
         """Keep the sample movies of the chosen industry."""
-        return [m for m in movies if self.industry in ("All", m["industry"])]
+        if self.industry == "World Cinema":
+            return [m for m in movies if m["industry"] in ("Russian cinema", "Korean cinema", "Japanese cinema")]
+        if self.industry == "All":
+            if self.preferred_industries:
+                return [m for m in movies if self.industry_of(m) in self.preferred_industries]
+            return list(movies)
+        return [m for m in movies if self.industry_of(m) == self.industry]
 
     def _language_settings(self, industry):
         """One set of TMDB settings for each language of an industry."""
-        if industry == "All":
+        ind = normalize_industry(industry)
+        if ind == "All":
+            if self.preferred_industries:
+                settings = []
+                for pref in self.preferred_industries:
+                    settings.extend(self._language_settings(pref))
+                return settings or [{}]
             return [{}]
-        settings = [{"with_original_language": code} for code in INDUSTRIES[industry]]
-        if industry == "Hollywood":
+        if ind == "World Cinema":
+            return [{"with_original_language": "|".join(WORLD_LANGUAGES)}]
+        settings = [{"with_original_language": code} for code in INDUSTRIES[ind]]
+        if ind == "Hollywood":
             settings[0]["with_origin_country"] = "US"
         return settings
 
     def _codes(self):
-        return INDUSTRIES.get(self.industry)
+        if self.industry == "All" and self.preferred_industries:
+            codes = []
+            for pref in self.preferred_industries:
+                codes.extend(INDUSTRY_LANGUAGES.get(pref, []))
+            return codes or None
+        return INDUSTRY_LANGUAGES.get(self.industry)
 
     def _discover(self, params, pages):
         return _interleave([_pages(self.key, "/discover/movie", {**params, **language}, pages)
@@ -410,8 +506,8 @@ class Catalog:
     def vault_list(self, name, pages=1):
         """Top-rated films for the World Cinema and Indian Cinema collections (not affected by the industry filter)."""
         if not self.live:
-            wanted = {"World Cinema": ("Russian cinema", "Korean cinema", "Japanese cinema"),
-                      "Indian Cinema": ("Bollywood", "South Indian")}[name]
+            wanted = {"World Cinema": ("Russian", "Korean", "Japanese"),
+                      "Indian Cinema": ("Hindi (Bollywood)", "Telugu", "Tamil", "Malayalam", "Kannada")}[name]
             return [m for m in MOVIES if self.industry_of(m) in wanted]
         codes, votes = (WORLD_LANGUAGES, 1500) if name == "World Cinema" else (INDIAN_LANGUAGES, 300)
 
@@ -466,7 +562,8 @@ class Catalog:
 
     def industry_of(self, movie):
         if movie.get("industry"):  # sample movies
-            return "South Indian" if movie["industry"] == "Tollywood" else movie["industry"]
+            raw = movie["industry"]
+            return "Telugu" if raw == "Tollywood" else normalize_industry(raw)
         code = movie.get("lang")
         if not code and self.live and movie["id"].startswith("t"):  # liked before this update
             try:
@@ -531,18 +628,19 @@ class Catalog:
         return self._convert(results)
 
     def search(self, query):
-        """Movies by title, plus films of a matching actor or director and of a matching genre.
-        Exact title matches come first, then titles that start with the words, then the rest by popularity."""
+        """Movies by title across all industries, plus films of a matching actor/director/genre.
+        Exact title matches come first, then prefix, then substring; selected industry is only a tie-breaker."""
         query = query.strip()
+        codes = set(self._codes() or [])
         if not self.live:
-            return self._local([m for m in MOVIES + UPCOMING if query.lower() in m["title"].lower()])
+            matches = [m for m in MOVIES + UPCOMING if query.lower() in m["title"].lower()]
+            matches.sort(key=lambda m: (0 if (not codes or m.get("lang") in codes) else 1))
+            return matches
         found = {m["id"]: m for m in _pages(self.key, "/search/movie", {"query": query}, count=2)}
         lowered = query.casefold()
-        codes = self._codes()
-        exact = [m for m in found.values()
-                 if (m.get("title") or "").casefold() == lowered
-                 and (not codes or m.get("original_language") in codes)]
+        exact = [m for m in found.values() if (m.get("title") or "").casefold() == lowered]
         if exact:
+            exact.sort(key=lambda m: (0 if (codes and m.get("original_language") in codes) else 1, -(m.get("popularity") or 0)))
             return self._convert(exact)
 
         try:
@@ -562,9 +660,10 @@ class Catalog:
         def rank(film):
             title = (film.get("title") or "").casefold()
             tier = 0 if title == lowered else 1 if title.startswith(lowered) else 2 if lowered in title else 3
-            return tier, -(film.get("popularity") or 0)
+            lang_tie = 0 if (codes and film.get("original_language") in codes) else 1
+            return tier, lang_tie, -(film.get("popularity") or 0)
 
-        ordered = sorted((m for m in found.values() if not codes or m.get("original_language") in codes), key=rank)
+        ordered = sorted(found.values(), key=rank)
         return self._convert(ordered)
 
     def movies_from_app_ids(self, app_ids):
@@ -587,18 +686,367 @@ class Catalog:
                               for value in app_ids
                               if value.startswith("t") and int(value.removeprefix("t")) in by_id])
 
-    def actors(self, query=""):
-        """Return [{id, name, image}]."""
+    def _biography_keyword_ids(self):
+        """Look up TMDB keyword IDs for biography / true story films."""
         if not self.live:
-            return [{"id": name, "name": name, "image": art.portrait(name)}
-                    for name in ACTORS if query.lower() in name.lower()]
-        if query:
-            people = _get(self.key, "/search/person", query=query)["results"]
+            return []
+        cached = getattr(self, "_bio_keyword_ids_cache", None)
+        if cached is not None:
+            return cached
+        ids = []
+        for term in ("biography", "based on true story"):
+            try:
+                results = _get(self.key, "/search/keyword", query=term).get("results") or []
+                for row in results[:2]:
+                    kid = row.get("id")
+                    if kid and str(kid) not in ids:
+                        ids.append(str(kid))
+            except RuntimeError:
+                continue
+        self._bio_keyword_ids_cache = ids
+        return ids
+
+    def trending_page(self, genre="All", page=1, genres=None, era="all", year=None, language=""):
+        """Fetch one page (20 per language setting) of trending/popular movies, applying TMDB filters when set."""
+        if not self.live:
+            return self.trending(genre) if page == 1 else []
+        has_tmdb_filter = bool(
+            (genre and genre != "All")
+            or genres
+            or era in ("recent", "classic")
+            or year is not None
+            or language
+        )
+        if self.industry == "All" and not has_tmdb_filter:
+            data = _get(self.key, "/trending/movie/week", page=page)
+            if page > (data.get("total_pages") or 1):
+                return []
+            return rank_trending(self._convert(data.get("results") or []))
+
+        params = {
+            "sort_by": "popularity.desc",
+            "primary_release_date.lte": date.today().isoformat(),
+            "vote_count.gte": 100,
+        }
+        if era == "recent":
+            params["primary_release_date.gte"] = f"{date.today().year - 5}-01-01"
+        elif era == "classic":
+            params["primary_release_date.lte"] = f"{date.today().year - 25}-12-31"
+        elif not has_tmdb_filter:
+            params["primary_release_date.gte"] = (date.today() - timedelta(days=365)).isoformat()
+
+        if year is not None:
+            params["primary_release_year"] = int(year)
+
+        wanted_genres = list(genres or [])
+        if genre and genre != "All" and genre not in wanted_genres:
+            wanted_genres.append(genre)
+        if wanted_genres:
+            name_map = {}
+            for gid, gname in self._genre_names().items():
+                key_name = "".join(ch for ch in gname.lower() if ch.isalnum())
+                name_map[key_name] = gid
+            genre_ids = []
+            wants_biography = False
+            for g in wanted_genres:
+                norm = "".join(ch for ch in g.lower() if ch.isalnum())
+                if norm == "scifi":
+                    norm = "sciencefiction"
+                elif norm in ("biography", "biographical"):
+                    wants_biography = True
+                    continue
+                if norm in name_map:
+                    genre_ids.append(str(name_map[norm]))
+            if genre_ids:
+                params["with_genres"] = ",".join(genre_ids)
+            if wants_biography:
+                kw_ids = self._biography_keyword_ids()
+                if kw_ids:
+                    params["with_keywords"] = "|".join(kw_ids)
+
+        lang_settings = [{"with_original_language": language}] if language else self._language_settings(self.industry)
+        collected = {}
+        for lang_param in lang_settings:
+            data = _get(self.key, "/discover/movie", page=page, **{**params, **lang_param})
+            if page <= (data.get("total_pages") or 1):
+                for item in data.get("results") or []:
+                    collected.setdefault(item["id"], item)
+        movies = self._convert(list(collected.values()))
+        # Weight recent releases (last 3 years) first when filtering by genre, then older releases.
+        if wanted_genres:
+            recent_cutoff = date.today().year - 3
+            recent = [m for m in movies if (m.get("year") or 0) >= recent_cutoff]
+            older = [m for m in movies if (m.get("year") or 0) < recent_cutoff]
+            return rank_trending(recent) + rank_trending(older)
+        return rank_trending(movies)
+
+    def upcoming_page(self, page=1):
+        """Fetch one page of upcoming releases."""
+        if not self.live:
+            return self.upcoming() if page == 1 else []
+        tomorrow = (date.today() + timedelta(days=1)).isoformat()
+        results = []
+        if self.industry == "All":
+            data = _get(self.key, "/discover/movie", page=page, sort_by="popularity.desc",
+                        region="IN", **{"release_date.gte": tomorrow, "with_release_type": "2|3"})
+            if page <= (data.get("total_pages") or 1):
+                results = [m for m in data.get("results") or [] if m.get("release_date", "") >= tomorrow]
+        have = {m["id"] for m in results}
+        for language in self._language_settings(self.industry):
+            data = _get(self.key, "/discover/movie", page=page, sort_by="popularity.desc",
+                        **{"primary_release_date.gte": tomorrow, **language})
+            if page <= (data.get("total_pages") or 1):
+                for item in data.get("results") or []:
+                    if item["id"] not in have and item.get("release_date", "") >= tomorrow:
+                        have.add(item["id"])
+                        results.append(item)
+        return self._convert(results)
+
+    def family_page(self, page=1):
+        """Fetch one page of popular released family movies (TMDB genre 10751)."""
+        if not self.live:
+            return [m for m in self._local(MOVIES) if "Family" in m.get("genres", [])][:20] if page == 1 else []
+        params = {
+            "with_genres": "10751",
+            "sort_by": "popularity.desc",
+            "vote_count.gte": 100,
+            "primary_release_date.lte": date.today().isoformat(),
+            "include_adult": "false",
+        }
+        collected = {}
+        for language in self._language_settings(self.industry):
+            data = _get(self.key, "/discover/movie", page=page, **{**params, **language})
+            if page <= (data.get("total_pages") or 1):
+                for item in data.get("results") or []:
+                    collected.setdefault(item["id"], item)
+        return rank_trending(self._convert(list(collected.values())))
+
+    def movies_of_page(self, actor, page=1):
+        """Fetch one page of an actor's films."""
+        if not self.live:
+            return self.movies_of(actor) if page == 1 else []
+        collected = {}
+        for language in self._language_settings(self.industry):
+            data = _get(self.key, "/discover/movie", page=page, with_cast=actor["id"],
+                        sort_by="popularity.desc", **language)
+            if page <= (data.get("total_pages") or 1):
+                for item in data.get("results") or []:
+                    collected.setdefault(item["id"], item)
+        return self._convert(list(collected.values()))
+
+    def _actor_industry(self, person, preferred=None):
+        """Infer an actor's matching industry from their known_for works."""
+        known = person.get("known_for") or []
+        langs = [item.get("original_language") for item in known if item.get("original_language")]
+        candidates = preferred or ALL_INDUSTRIES
+        for ind in candidates:
+            codes = INDUSTRY_LANGUAGES.get(ind, [])
+            if any(lang in codes for lang in langs):
+                return ind
+        return None
+
+    def _format_actor(self, person, industry_label=None):
+        profile_path = person.get("profile_path")
+        return {
+            "id": str(person["id"]),
+            "name": person["name"],
+            "image": IMAGE + "w185" + profile_path if profile_path else "",
+            **({"industry": industry_label} if industry_label else {}),
+        }
+
+    def _resolve_curated_actor(self, name, industry_label):
+        """Resolve a curated actor name to TMDB person_id + profile_path, cached 7 days."""
+        cache_key = f"{industry_label}::{name}"
+        now = time.time()
+        with _ACTOR_CACHE_LOCK:
+            cached = _ACTOR_TMDB_CACHE.get(cache_key)
+            if cached and cached.get("expires_at", 0) > now:
+                if not cached.get("person_id"):
+                    return None
+                return {
+                    "id": str(cached["person_id"]),
+                    "name": name,
+                    "image": IMAGE + "w185" + cached["profile_path"] if cached.get("profile_path") else "",
+                    "industry": industry_label,
+                }
+
+        # Strip optional parenthetical alias like "Ma Dong-seok (Don Lee)" for TMDB search.
+        search_terms = [re.sub(r"\s*\([^)]*\)", "", name).strip()]
+        paren = re.search(r"\(([^)]+)\)", name)
+        if paren:
+            search_terms.append(paren.group(1).strip())
+
+        best = None
+        for term in search_terms:
+            if not term:
+                continue
+            try:
+                results = _get(self.key, "/search/person", query=term).get("results") or []
+            except RuntimeError:
+                results = []
+            acting = [p for p in results if p.get("known_for_department") == "Acting"]
+            candidates = acting or results
+            exact = [p for p in candidates if (p.get("name") or "").casefold() == term.casefold()]
+            pool = exact or candidates
+            if pool:
+                pool.sort(key=lambda p: (bool(p.get("profile_path")), p.get("popularity") or 0), reverse=True)
+                best = pool[0]
+                break
+
+        with _ACTOR_CACHE_LOCK:
+            if best:
+                _ACTOR_TMDB_CACHE[cache_key] = {
+                    "person_id": best["id"],
+                    "profile_path": best.get("profile_path"),
+                    "expires_at": now + ACTOR_TMDB_CACHE_TTL,
+                }
+            else:
+                _logger.warning("Unmatched curated actor: %s (%s)", name, industry_label)
+                _ACTOR_TMDB_CACHE[cache_key] = {
+                    "person_id": None,
+                    "profile_path": None,
+                    "expires_at": now + 3600,
+                }
+            _save_actor_tmdb_cache(_ACTOR_TMDB_CACHE)
+
+        if not best:
+            return None
+        return {
+            "id": str(best["id"]),
+            "name": name,
+            "image": IMAGE + "w185" + best["profile_path"] if best.get("profile_path") else "",
+            "industry": industry_label,
+        }
+
+    def _curated_industry_actors(self, ind):
+        names = CURATED_ACTORS.get(ind)
+        if names:
+            with ThreadPoolExecutor(max_workers=6) as pool:
+                resolved = list(pool.map(lambda n: self._resolve_curated_actor(n, ind), names))
+            return [row for row in resolved if row]
+
+        # TODO: add curated actor list for Bengali, Punjabi, Gujarati, and World Cinema.
+        codes = set(INDUSTRY_LANGUAGES.get(ind, []))
+        popular = _pages(self.key, "/person/popular", {}, count=5)
+        acting_popular = [
+            p for p in popular
+            if p.get("known_for_department") == "Acting"
+            and p.get("profile_path")
+            and p.get("name")
+        ]
+        acting_popular.sort(key=lambda p: p.get("popularity") or 0, reverse=True)
+        matched = []
+        seen_ids = set()
+        for p in acting_popular:
+            pid = p.get("id")
+            if not pid or pid in seen_ids:
+                continue
+            known = p.get("known_for") or []
+            if any(item.get("original_language") in codes for item in known):
+                seen_ids.add(pid)
+                matched.append(self._format_actor(p, ind))
+        if len(matched) < 12:
+            try:
+                discover_rows = []
+                for language in self._language_settings(ind):
+                    discover_rows.extend(
+                        _get(self.key, "/discover/movie", page=1, sort_by="popularity.desc", **language).get("results") or []
+                    )
+                movie_ids = [row["id"] for row in discover_rows[:8]]
+                def fetch_credits(movie_id):
+                    try:
+                        return _get(self.key, f"/movie/{movie_id}/credits").get("cast") or []
+                    except RuntimeError:
+                        return []
+                with ThreadPoolExecutor(max_workers=6) as pool:
+                    casts = list(pool.map(fetch_credits, movie_ids))
+                for cast_list in casts:
+                    for member in cast_list[:5]:
+                        pid = member.get("id")
+                        if (pid and pid not in seen_ids
+                                and member.get("known_for_department", "Acting") == "Acting"
+                                and member.get("profile_path")
+                                and member.get("name")):
+                            seen_ids.add(pid)
+                            matched.append(self._format_actor(member, ind))
+            except RuntimeError:
+                pass
+        return matched[:20]
+
+    def actors(self, query="", industries=None):
+        """Return [{id, name, image, industry?}]. Curated lists resolved via TMDB & cached."""
+        if not self.live:
+            wanted = [normalize_industry(i) for i in (industries or ([self.industry] if self.industry != "All" else [])) if normalize_industry(i) in INDUSTRY_LANGUAGES]
+            rows = []
+            for ind in (wanted or list(CURATED_ACTORS.keys())):
+                for name in CURATED_ACTORS.get(ind, []):
+                    if query and query.lower() not in name.lower():
+                        continue
+                    rows.append({"id": name, "name": name, "image": "", "industry": ind})
+            if not rows:
+                for name in ACTORS:
+                    if query and query.lower() not in name.lower():
+                        continue
+                    rows.append({"id": name, "name": name, "image": ""})
+            return rows if query else rows[:24]
+
+        trimmed = query.strip()
+        if trimmed:
+            needle = trimmed.casefold()
+            curated_hits = []
+            seen_ids = set()
+            for ind, names in CURATED_ACTORS.items():
+                for name in names:
+                    if needle in name.casefold():
+                        resolved = self._resolve_curated_actor(name, ind)
+                        if resolved and resolved["id"] not in seen_ids:
+                            seen_ids.add(resolved["id"])
+                            curated_hits.append(resolved)
+            people = _get(self.key, "/search/person", query=trimmed).get("results") or []
+            for p in people:
+                if p.get("known_for_department") != "Acting":
+                    continue
+                pid = str(p["id"])
+                if pid not in seen_ids:
+                    seen_ids.add(pid)
+                    curated_hits.append(self._format_actor(p, self._actor_industry(p)))
+            return curated_hits[:30]
+
+        target_industries = [
+            normalize_industry(i) for i in (industries or [])
+            if normalize_industry(i) in INDUSTRY_LANGUAGES
+        ]
+        if not target_industries and self.industry in INDUSTRY_LANGUAGES:
+            target_industries = [self.industry]
+        if not target_industries:
+            target_industries = list(CURATED_ACTORS.keys())
+
+        cache_key = (True, tuple(target_industries))
+        now = time.time()
+        with _ACTOR_CACHE_LOCK:
+            cached = _ACTOR_CACHE.get(cache_key)
+            if cached and cached[0] > now:
+                return cached[1]
+
+        if len(target_industries) == 1:
+            result = self._curated_industry_actors(target_industries[0])
         else:
-            people = _pages(self.key, "/person/popular", {})
-        return [{"id": p["id"], "name": p["name"],
-                 "image": IMAGE + "w185" + p["profile_path"] if p.get("profile_path") else art.portrait(p["name"])}
-                for p in people if p.get("known_for_department") == "Acting"]
+            per_industry = [self._curated_industry_actors(ind) for ind in target_industries]
+            interleaved = _interleave(per_industry)
+            seen_global = set()
+            result = []
+            for actor_row in interleaved:
+                aid = actor_row.get("id")
+                if not aid or aid in seen_global:
+                    continue
+                seen_global.add(aid)
+                result.append(actor_row)
+                if len(result) >= 24:
+                    break
+
+        with _ACTOR_CACHE_LOCK:
+            _ACTOR_CACHE[cache_key] = (now + ACTOR_CACHE_TTL, result)
+        return result
 
     def movies_of(self, actor, pages=5):
         if self.live:
