@@ -365,9 +365,15 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=origins,
     allow_credentials=False,
-    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+    allow_methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"],
     allow_headers=["Authorization", "Content-Type"],
 )
+
+
+@app.api_route("/api/health", methods=["GET", "HEAD"])
+@app.api_route("/health", methods=["GET", "HEAD"])
+def health():
+    return {"status": "ok"}
 
 
 def current_identity(authorization: str | None = Header(default=None)) -> Identity:
@@ -483,11 +489,6 @@ def _record_search(db: Database | None, query: str, industry: str, mode: str, st
             "tmdb_requests": tmdb_requests,
             "failed_requests": failed_requests,
         })
-
-
-@app.get("/api/health")
-def health():
-    return {"ok": True}
 
 
 @app.get("/api/me")
