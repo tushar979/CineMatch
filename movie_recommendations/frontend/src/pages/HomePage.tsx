@@ -1,6 +1,18 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { Link } from 'react-router-dom'
 import { useAppData } from '../api-context'
+import {
+  fetchHomepageVersion,
+  fetchPublicHomepageSnapshot,
+} from '../cache/homepageSnapshotClient'
+import {
+  readForYouCache,
+  readHomepageSnapshot,
+  writeForYouCache,
+  writeHomepageSnapshot,
+  type HomepageSectionPayload,
+  type HomepageSnapshotData,
+} from '../cache/leepDb'
 import BrandMark from '../components/BrandMark'
 import Icon from '../components/Icon'
 import MovieGrid from '../components/MovieGrid'
@@ -9,15 +21,17 @@ import type { Movie, MovieItem } from '../types'
 
 const sections = [
   { title: 'Trending Movies', section: 'trending', to: '/trending', eager: true },
-  { title: 'Movies for You', section: 'for-you', to: '/for-you' },
+  { title: 'Movies for You', section: 'for-you', to: '/for-you', eager: true },
   { title: 'Family Movies', section: 'family', to: '/family' },
   { title: 'Upcoming Movies', section: 'upcoming', to: '/upcoming', upcoming: true },
   { title: "Editor's Choice", section: 'editors-choice', to: '/editors-choice' },
   { title: 'Hidden Gems', section: 'hidden-gems', to: '/hidden-gems' },
   { title: 'The Cinematic Vault Collections', section: 'collection', to: '/collection' },
-]
+] as const
 
-function HomeSection({
+type PublicSectionKey = 'trending' | 'family' | 'upcoming' | 'editors-choice' | 'hidden-gems' | 'collection'
+
+function PublicHomeSection({
   title,
   section,
   to,
@@ -25,27 +39,28 @@ function HomeSection({
   upcoming = false,
   collection,
   onCollectionChange,
+  snapshotPayload,
+  snapshotLoading,
+  snapshotError,
 }: {
   title: string
-  section: string
+  section: PublicSectionKey
   to: string
   eager?: boolean
   upcoming?: boolean
   collection: string
   onCollectionChange: (value: string) => void
+  snapshotPayload?: HomepageSectionPayload
+  snapshotLoading: boolean
+  snapshotError: string
 }) {
-  const { request, industry, library, openMovie } = useAppData()
+  const { request, industry, profile, openMovie } = useAppData()
   const [visible, setVisible] = useState(eager)
-  const [items, setItems] = useState<MovieItem[]>([])
-  const [error, setError] = useState('')
-  const [loading, setLoading] = useState(false)
-  const savedSignature = section === 'for-you'
-    ? `${Object.keys(library.liked).sort().join(',')}|${Object.keys(library.watched).sort().join(',')}`
-    : ''
-  const recommendationLibrary = useMemo(
-    () => section === 'for-you' ? { liked: library.liked, watched: library.watched } : null,
-    [library.liked, library.watched, section],
-  )
+  const [industryItems, setIndustryItems] = useState<MovieItem[]>([])
+  const [industryError, setIndustryError] = useState('')
+  const [industryLoading, setIndustryLoading] = useState(false)
+  const hasPreferredRestriction = Boolean(profile?.profile?.preferred_industries?.length)
+  const useSnapshot = industry === 'All' && !hasPreferredRestriction
 
   useEffect(() => {
     if (visible) return
@@ -62,23 +77,23 @@ function HomeSection({
   }, [section, visible])
 
   useEffect(() => {
-    if (!visible) return
+    if (useSnapshot || !visible) return
     let active = true
-    setLoading(true)
-    setError('')
+    setIndustryLoading(true)
+    setIndustryError('')
     const query = new URLSearchParams({ industry, limit: '30', collection })
-    const requestData = section === 'for-you'
-      ? request<{ items: MovieItem[]; note?: string }>('/api/recommendations', {
-          method: 'POST',
-          body: JSON.stringify({ industry, ...recommendationLibrary, limit: 30 }),
-        })
-      : request<{ items: MovieItem[] }>(`/api/home/${section}?${query}`)
-    requestData
-      .then((result) => { if (active) setItems(result.items || []) })
-      .catch((reason: unknown) => { if (active) setError(reason instanceof Error ? reason.message : 'This section could not be loaded.') })
-      .finally(() => { if (active) setLoading(false) })
+    request<{ items: MovieItem[] }>(`/api/home/${section}?${query}`)
+      .then((result) => { if (active) setIndustryItems(result.items || []) })
+      .catch((reason: unknown) => {
+        if (active) setIndustryError(reason instanceof Error ? reason.message : 'This section could not be loaded.')
+      })
+      .finally(() => { if (active) setIndustryLoading(false) })
     return () => { active = false }
-  }, [collection, industry, recommendationLibrary, request, savedSignature, section, visible])
+  }, [collection, industry, request, section, useSnapshot, visible])
+
+  const items = useSnapshot ? (snapshotPayload?.items || []) : industryItems
+  const error = useSnapshot ? (!items.length ? snapshotError : '') : industryError
+  const loading = useSnapshot ? (snapshotLoading && !items.length) : (industryLoading && !items.length)
 
   return (
     <section className="home-section" id={`home-${section}`} aria-label={title}>
@@ -96,37 +111,208 @@ function HomeSection({
         <Link className="view-all-link" to={to}>View all <Icon name="arrow-right" size={18} /></Link>
       </div>
       {error ? <p className="error-message" role="alert">{error}</p>
-        : loading && !items.length ? <SectionSkeleton title={title} to={to} />
+        : loading ? <SectionSkeleton title={title} to={to} />
           : <MovieGrid
               items={items}
               onOpen={openMovie}
               upcoming={upcoming}
               carousel
-              emptyMessage={section === 'for-you' ? 'No recommendations are available yet. Like or mark films as watched to get started.' : 'No movies are available in this section yet.'}
+              emptyMessage="No movies are available in this section yet."
+            />}
+    </section>
+  )
+}
+
+function ForYouHomeSection({
+  defaultPayload,
+  snapshotLoading,
+}: {
+  defaultPayload?: HomepageSectionPayload
+  snapshotLoading: boolean
+}) {
+  const { request, industry, library, openMovie, profile, session } = useAppData()
+  const accountKey = profile?.id || session?.user?.id || 'guest'
+  const [items, setItems] = useState<MovieItem[]>(() => defaultPayload?.items || [])
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+  const [cacheChecked, setCacheChecked] = useState(false)
+  const requestSeqRef = useRef(0)
+
+  const likedIds = useMemo(() => Object.keys(library.liked).sort(), [library.liked])
+  const watchedIds = useMemo(() => Object.keys(library.watched).sort(), [library.watched])
+  const hasPersonalSignal = likedIds.length > 0 || watchedIds.length > 0
+  const savedSignature = useMemo(
+    () => `${likedIds.join(',')}|${watchedIds.join(',')}`,
+    [likedIds, watchedIds],
+  )
+  const recommendationLibrary = useMemo(
+    () => ({ liked: library.liked, watched: library.watched }),
+    [library.liked, library.watched],
+  )
+
+  // Keep default For You visible when there are no likes/watched or before personalized cache loads.
+  useEffect(() => {
+    if (!hasPersonalSignal && industry === 'All' && defaultPayload?.items?.length) {
+      setItems(defaultPayload.items)
+      setError('')
+    }
+  }, [defaultPayload, hasPersonalSignal, industry])
+
+  // Load device-cached personalized recommendations for the active account first.
+  useEffect(() => {
+    let active = true
+    setCacheChecked(false)
+    readForYouCache(accountKey)
+      .then(({ entry }) => {
+        if (!active) return
+        if (entry && entry.items.length > 0 && hasPersonalSignal) {
+          setItems(entry.items)
+          setError('')
+        } else if (!hasPersonalSignal && industry === 'All' && defaultPayload?.items?.length) {
+          setItems(defaultPayload.items)
+        }
+      })
+      .finally(() => {
+        if (active) setCacheChecked(true)
+      })
+    return () => { active = false }
+  }, [accountKey, defaultPayload, hasPersonalSignal, industry])
+
+  // Background personalization when user has likes/watched (or non-default industry).
+  useEffect(() => {
+    if (!cacheChecked) return
+    if (!hasPersonalSignal && industry === 'All') return
+
+    let active = true
+    const seq = ++requestSeqRef.current
+    const timer = window.setTimeout(async () => {
+      if (!active || seq !== requestSeqRef.current) return
+      if (hasPersonalSignal) {
+        const { entry, expired } = await readForYouCache(accountKey)
+        if (!active || seq !== requestSeqRef.current) return
+        if (entry && !expired && entry.signature === savedSignature && entry.industry === industry && entry.items.length > 0) {
+          setItems(entry.items)
+          return
+        }
+      }
+
+      if (!items.length) setLoading(true)
+      try {
+        const result = await request<{ items: MovieItem[]; note?: string }>('/api/recommendations', {
+          method: 'POST',
+          body: JSON.stringify({ industry, ...recommendationLibrary, limit: 30 }),
+        })
+        if (!active || seq !== requestSeqRef.current) return
+        const nextItems = Array.isArray(result.items) ? result.items : []
+        if (nextItems.length > 0) {
+          setItems(nextItems)
+          setError('')
+          if (hasPersonalSignal) {
+            await writeForYouCache(accountKey, savedSignature, industry, nextItems, result.note)
+          }
+        }
+      } catch (reason) {
+        if (!active || seq !== requestSeqRef.current) return
+        // Preserve previously visible recommendations and cache on failure.
+        if (!items.length && defaultPayload?.items?.length) {
+          setItems(defaultPayload.items)
+        } else if (!items.length) {
+          setError(reason instanceof Error ? reason.message : 'Recommendations could not be loaded.')
+        }
+      } finally {
+        if (active && seq === requestSeqRef.current) setLoading(false)
+      }
+    }, 220)
+
+    return () => {
+      active = false
+      window.clearTimeout(timer)
+    }
+  }, [
+    accountKey,
+    cacheChecked,
+    defaultPayload,
+    hasPersonalSignal,
+    industry,
+    items.length,
+    recommendationLibrary,
+    request,
+    savedSignature,
+  ])
+
+  const showSkeleton = (loading || (snapshotLoading && !hasPersonalSignal)) && !items.length
+
+  return (
+    <section className="home-section" id="home-for-you" aria-label="Movies for You">
+      <div className="section-heading">
+        <h2>Movies for You</h2>
+        <Link className="view-all-link" to="/for-you">View all <Icon name="arrow-right" size={18} /></Link>
+      </div>
+      {error && !items.length ? <p className="error-message" role="alert">{error}</p>
+        : showSkeleton ? <SectionSkeleton title="Movies for You" to="/for-you" />
+          : <MovieGrid
+              items={items}
+              onOpen={openMovie}
+              carousel
+              emptyMessage="No recommendations are available yet. Like or mark films as watched to get started."
             />}
     </section>
   )
 }
 
 export default function HomePage() {
-  const { request, industry, setIndustry, profile, openMovie } = useAppData()
+  const { request, openMovie } = useAppData()
   const [query, setQuery] = useState('')
   const [results, setResults] = useState<Movie[]>([])
   const [searchError, setSearchError] = useState('')
   const [searching, setSearching] = useState(false)
   const [hasSearched, setHasSearched] = useState(false)
   const [collection, setCollection] = useState('World Cinema')
-  const [industrySheetOpen, setIndustrySheetOpen] = useState(false)
-  const industryOptions = profile?.industries?.length ? profile.industries : ['All']
+  const [snapshot, setSnapshot] = useState<HomepageSnapshotData | null>(null)
+  const [snapshotLoading, setSnapshotLoading] = useState(true)
+  const [snapshotError, setSnapshotError] = useState('')
 
   useEffect(() => {
-    if (!industrySheetOpen) return
-    const handleEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setIndustrySheetOpen(false)
+    let active = true
+    async function loadHomepage() {
+      const { snapshot: cached, expired } = await readHomepageSnapshot()
+      if (!active) return
+      if (cached) {
+        setSnapshot(cached)
+        setSnapshotLoading(false)
+        setSnapshotError('')
+        try {
+          const remoteVersion = await fetchHomepageVersion()
+          if (!active) return
+          if (expired || (remoteVersion.version > 0 && remoteVersion.version !== cached.version)) {
+            const fresh = await fetchPublicHomepageSnapshot()
+            if (!active) return
+            await writeHomepageSnapshot(fresh)
+            setSnapshot(fresh)
+          }
+        } catch {
+          // Backend/Supabase unavailable: keep displaying valid cached snapshot silently.
+        }
+        return
+      }
+
+      setSnapshotLoading(true)
+      try {
+        const fresh = await fetchPublicHomepageSnapshot()
+        if (!active) return
+        setSnapshot(fresh)
+        setSnapshotError('')
+        await writeHomepageSnapshot(fresh)
+      } catch (reason) {
+        if (!active) return
+        setSnapshotError(reason instanceof Error ? reason.message : 'Homepage could not be loaded.')
+      } finally {
+        if (active) setSnapshotLoading(false)
+      }
     }
-    window.addEventListener('keydown', handleEscape)
-    return () => window.removeEventListener('keydown', handleEscape)
-  }, [industrySheetOpen])
+    void loadHomepage()
+    return () => { active = false }
+  }, [])
 
   async function submitSearch(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -157,9 +343,9 @@ export default function HomePage() {
     <>
       <section className="home-hero">
         <BrandMark />
-        <p className="eyebrow">A WORLD OF STORIES</p>
+        <p className="eyebrow">{snapshot?.hero?.eyebrow || 'A WORLD OF STORIES'}</p>
         <h1>Find your next <span>favourite film</span></h1>
-        <p className="hero-subtitle">Search by title, or explore by actor, story or mood.</p>
+        <p className="hero-subtitle">{snapshot?.hero?.subtitle || 'Search by title, or explore by actor, story or mood.'}</p>
         <form className="hero-search" onSubmit={submitSearch}>
           <span className="search-icon"><Icon name="search" /></span>
           <input
@@ -175,7 +361,7 @@ export default function HomePage() {
           />
           <button type="submit" disabled={searching}>{searching ? 'Searching…' : 'Search'}</button>
         </form>
-        <p className="muted-copy search-scope-note">Search covers all industries</p>
+        <p className="muted-copy search-scope-note">{snapshot?.hero?.search_scope_note || 'Search covers all industries'}</p>
         {searchError && <p className="error-message" role="alert">{searchError}</p>}
         {!searching && hasSearched && query.trim() && !searchError && results.length === 0 && (
           <p className="empty-state" role="status">No title matches that search. Try another title.</p>
@@ -192,78 +378,36 @@ export default function HomePage() {
         </div>
       </section>
 
-      <div className="mobile-industry-row">
-        <button
-          type="button"
-          className="mobile-industry-chip"
-          aria-haspopup="dialog"
-          aria-expanded={industrySheetOpen}
-          onClick={() => setIndustrySheetOpen(true)}
-        >
-          <span>Industry: <strong>{industry}</strong></span>
-          <Icon name="chevron-down" size={16} />
-        </button>
-      </div>
-
-      {industrySheetOpen && (
-        <div
-          className="bottom-sheet-backdrop"
-          role="presentation"
-          onClick={() => setIndustrySheetOpen(false)}
-        >
-          <div
-            className="bottom-sheet"
-            role="dialog"
-            aria-modal="true"
-            aria-label="Select film industry"
-            onClick={(event) => event.stopPropagation()}
-          >
-            <div className="bottom-sheet-handle" aria-hidden="true" />
-            <div className="bottom-sheet-header">
-              <h2>Select Industry</h2>
-              <button
-                type="button"
-                className="bottom-sheet-close"
-                aria-label="Close industry selector"
-                onClick={() => setIndustrySheetOpen(false)}
-              >
-                <Icon name="close" size={18} />
-              </button>
-            </div>
-            <div className="bottom-sheet-options" role="listbox" aria-label="Film industries">
-              {industryOptions.map((option) => {
-                const selected = option === industry
-                return (
-                  <button
-                    key={option}
-                    type="button"
-                    role="option"
-                    aria-selected={selected}
-                    className={`bottom-sheet-option${selected ? ' selected' : ''}`}
-                    onClick={() => {
-                      setIndustry(option)
-                      setIndustrySheetOpen(false)
-                    }}
-                  >
-                    <span>{option}</span>
-                    {selected && <Icon name="check" size={18} />}
-                  </button>
-                )
-              })}
-            </div>
-          </div>
-        </div>
-      )}
-
       <div className="home-sections">
-        {sections.map((section) => (
-          <HomeSection
-            key={section.section}
-            {...section}
-            collection={collection}
-            onCollectionChange={setCollection}
-          />
-        ))}
+        {sections.map((sec) => {
+          if (sec.section === 'for-you') {
+            return (
+              <ForYouHomeSection
+                key={sec.section}
+                defaultPayload={snapshot?.sections?.['for-you']}
+                snapshotLoading={snapshotLoading}
+              />
+            )
+          }
+          const payload = sec.section === 'collection'
+            ? snapshot?.sections?.collection?.[collection]
+            : snapshot?.sections?.[sec.section]
+          return (
+            <PublicHomeSection
+              key={sec.section}
+              title={sec.title}
+              section={sec.section}
+              to={sec.to}
+              eager={'eager' in sec ? sec.eager : false}
+              upcoming={'upcoming' in sec ? sec.upcoming : false}
+              collection={collection}
+              onCollectionChange={setCollection}
+              snapshotPayload={payload}
+              snapshotLoading={snapshotLoading}
+              snapshotError={snapshotError}
+            />
+          )
+        })}
       </div>
     </>
   )

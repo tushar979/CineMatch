@@ -8,6 +8,17 @@ NAMES = ("liked", "watched", "reminders")
 FLAGS = {"watched": "watched", "reminders": "reminder"}  # list name -> column in user_watchlists
 
 
+class DatabaseError(RuntimeError):
+    """Supabase/PostgREST error with safe diagnostic metadata (no credentials)."""
+
+    def __init__(self, message="database unavailable", *, status_code=None, code=None, details=None, hint=None):
+        super().__init__(message)
+        self.status_code = status_code
+        self.code = code
+        self.details = details
+        self.hint = hint
+
+
 class Database:
     _down_until = 0.0  # after a timeout, skip the database for a short while so the site stays quick
 
@@ -31,10 +42,34 @@ class Database:
             print(f"Database {method} {table} failed: {type(error).__name__} (pausing database calls for 30 seconds)")
             raise RuntimeError("database unavailable") from None
         except (requests.RequestException, ValueError) as error:
-            # Only the table and status code are logged, never the address or key.
-            status = getattr(getattr(error, "response", None), "status_code", type(error).__name__)
-            print(f"Database {method} {table} failed: {status}")
-            raise RuntimeError("database unavailable") from None
+            resp = getattr(error, "response", None)
+            status = getattr(resp, "status_code", type(error).__name__)
+            pg_code = None
+            pg_msg = None
+            pg_details = None
+            pg_hint = None
+            if resp is not None:
+                try:
+                    payload = resp.json()
+                    if isinstance(payload, dict):
+                        pg_code = payload.get("code")
+                        pg_msg = payload.get("message")
+                        pg_details = payload.get("details")
+                        pg_hint = payload.get("hint")
+                except ValueError:
+                    pass
+            # Only table, status, and PostgREST error fields are logged; never URLs, keys, or tokens.
+            print(
+                f"Database {method} {table} failed ({status}): "
+                f"code={pg_code} message={pg_msg} details={pg_details} hint={pg_hint}"
+            )
+            raise DatabaseError(
+                pg_msg or f"database error ({status})",
+                status_code=status if isinstance(status, int) else None,
+                code=pg_code,
+                details=pg_details,
+                hint=pg_hint,
+            ) from None
 
     def select(self, table, params):
         """Read rows from any table (used for the editorial content)."""
@@ -54,32 +89,43 @@ class Database:
 
     def get_profile(self, user_id):
         """Return the user's profile fields and industry preferences, or None if onboarding is incomplete."""
-        row = None
+        prof_row = None
+        user_row = None
         try:
             rows = self._call("GET", "profiles", {
                 "id": f"eq.{user_id}",
                 "select": "id,full_name,username,avatar_url,preferred_industries,default_industry",
             })
             if rows:
-                row = rows[0]
+                prof_row = rows[0]
         except RuntimeError:
-            row = None
-        if not row:
+            prof_row = None
+        try:
             rows = self._call("GET", "users", {
                 "id": f"eq.{user_id}",
                 "select": "id,full_name,username,preferred_industries,default_industry",
             })
-            if not rows:
+            if rows:
+                user_row = rows[0]
+        except RuntimeError:
+            user_row = None
+        row = prof_row or user_row
+        if not row or not row.get("full_name") or not row.get("username"):
+            if user_row and user_row.get("full_name") and user_row.get("username"):
+                row = user_row
+            else:
                 return None
-            row = rows[0]
-        if not row.get("full_name") or not row.get("username"):
-            return None
+        preferred = list(row.get("preferred_industries") or [])
+        default_ind = row.get("default_industry") or "All"
+        if not preferred and user_row and user_row.get("preferred_industries"):
+            preferred = list(user_row.get("preferred_industries") or [])
+            default_ind = user_row.get("default_industry") or default_ind
         return {
             "full_name": row["full_name"],
             "username": row["username"],
-            "avatar_url": row.get("avatar_url"),
-            "preferred_industries": list(row.get("preferred_industries") or []),
-            "default_industry": row.get("default_industry") or "All",
+            "avatar_url": (prof_row or {}).get("avatar_url"),
+            "preferred_industries": preferred,
+            "default_industry": default_ind,
         }
 
     def username_available(self, username, exclude_user_id=None):
@@ -120,14 +166,15 @@ class Database:
             row["preferred_industries"] = list(preferred_industries)
         if default_industry is not None:
             row["default_industry"] = default_industry
+        users_error = None
         try:
             self._call("POST", "users", params={"on_conflict": "id"},
                        rows=row,
                        prefer="resolution=merge-duplicates,return=minimal")
-        except RuntimeError:
-            if not self.username_available(username, exclude_user_id=user_id):
+        except DatabaseError as err:
+            if err.code == "23505" or not self.username_available(username, exclude_user_id=user_id):
                 raise ValueError("That username is already taken.") from None
-            raise
+            users_error = err
 
         profile_row = {
             "id": user_id,
@@ -142,30 +189,39 @@ class Database:
             profile_row["preferred_industries"] = list(preferred_industries)
         if default_industry is not None:
             profile_row["default_industry"] = default_industry
+        profiles_error = None
         try:
             self._call("POST", "profiles", params={"on_conflict": "id"},
                        rows=profile_row,
                        prefer="resolution=merge-duplicates,return=minimal")
-        except RuntimeError:
-            # profiles table may not be migrated yet; users row already persisted.
-            pass
+        except DatabaseError as err:
+            if err.code == "23505" or not self.username_available(username, exclude_user_id=user_id):
+                raise ValueError("That username is already taken.") from None
+            profiles_error = err
+
+        if users_error is not None and profiles_error is not None:
+            raise profiles_error
         return self.get_profile(user_id)
 
     def save_preferences(self, user_id, preferred_industries=None, default_industry=None, avatar_url=None):
         """Update the caller's preferred industries, default industry, and/or avatar."""
-        update = {"updated_at": datetime.now(timezone.utc).isoformat()}
+        now_iso = datetime.now(timezone.utc).isoformat()
+        update = {"updated_at": now_iso}
         if preferred_industries is not None:
             update["preferred_industries"] = list(preferred_industries)
         if default_industry is not None:
             update["default_industry"] = default_industry
         self._call("PATCH", "users", {"id": f"eq.{user_id}"}, update, "return=minimal")
-        profile_update = dict(update)
+        profile_update = {"id": user_id, **update}
         if avatar_url:
             profile_update["avatar_url"] = avatar_url
         try:
-            self._call("PATCH", "profiles", {"id": f"eq.{user_id}"}, profile_update, "return=minimal")
+            self._call("POST", "profiles", {"on_conflict": "id"}, profile_update, "resolution=merge-duplicates,return=minimal")
         except RuntimeError:
-            pass
+            try:
+                self._call("PATCH", "profiles", {"id": f"eq.{user_id}"}, update, "return=minimal")
+            except RuntimeError:
+                pass
         return self.get_profile(user_id)
 
     def load(self, user_id):
@@ -664,6 +720,43 @@ class Database:
     def admin_setting(self, user_id, key, value):
         self._admin(user_id)
         self.setting_put(key, value)
+
+    # ---- Central public homepage snapshot ----
+    def get_homepage_snapshot(self, snapshot_id="public_home"):
+        try:
+            rows = self._call(
+                "GET",
+                "homepage_snapshots",
+                {"id": f"eq.{snapshot_id}", "select": "id,version,hero,sections,section_updated_at,generated_at,updated_at"},
+            )
+            if rows:
+                return rows[0]
+        except RuntimeError:
+            pass
+        return self.setting_get(f"homepage_snapshot:{snapshot_id}")
+
+    def save_homepage_snapshot(self, snapshot_id, snapshot):
+        row = {
+            "id": snapshot_id,
+            "version": int(snapshot["version"]),
+            "hero": snapshot.get("hero") or {},
+            "sections": snapshot.get("sections") or {},
+            "section_updated_at": snapshot.get("section_updated_at") or {},
+            "generated_at": snapshot.get("generated_at") or datetime.now(timezone.utc).isoformat(),
+            "updated_at": snapshot.get("updated_at") or datetime.now(timezone.utc).isoformat(),
+        }
+        try:
+            self._call(
+                "POST",
+                "homepage_snapshots",
+                {"on_conflict": "id"},
+                row,
+                "resolution=merge-duplicates,return=minimal",
+            )
+            return
+        except RuntimeError:
+            pass
+        self.setting_put(f"homepage_snapshot:{snapshot_id}", row)
 
     def gem_ids(self):
         """App ids of every film already judged (any status), so a refresh does not repeat or undo admin choices."""

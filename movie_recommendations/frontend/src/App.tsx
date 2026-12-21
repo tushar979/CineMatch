@@ -88,9 +88,7 @@ function AppRoutes({ theme, toggleTheme }: { theme: Theme; toggleTheme: () => vo
       {(syncError || profileError) && (
         <div className="sync-notice" role="status">{syncError || profileError}</div>
       )}
-      {profileLoading ? (
-        <div className="auth-loading" role="status">Loading your Leep profile…</div>
-      ) : needsOnboarding ? (
+      {needsOnboarding ? (
         <Routes>
           <Route
             path="/onboarding"

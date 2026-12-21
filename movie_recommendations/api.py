@@ -24,13 +24,15 @@ from pydantic import BaseModel, Field
 
 import catalog as catalog_module
 import gems
+import homepage_snapshot
 import search as movie_search
 import omdb
 import ratings
 import scores as scoring
 import store
+import wrapped as wrapped_module
 from catalog import ALL_INDUSTRIES, INDUSTRIES, Catalog, mixed_picks, normalize_industry
-from db import NAMES, Database
+from db import NAMES, Database, DatabaseError
 from discovery import personal_picks, search_people, series_of
 from sample_data import MOVIES, UPCOMING
 
@@ -310,6 +312,7 @@ class Identity(BaseModel):
     email: str | None = None
     name: str | None = None
     avatar_url: str | None = None
+    provider: str = "email"
 
 
 class LibraryUpdate(BaseModel):
@@ -376,6 +379,24 @@ def health():
     return {"status": "ok"}
 
 
+@app.get("/api/homepage/version")
+def homepage_version():
+    return homepage_snapshot.get_version_info(_database())
+
+
+@app.get("/api/homepage/snapshot")
+def homepage_snapshot_endpoint():
+    try:
+        return homepage_snapshot.get_or_create_snapshot(_database(), _catalog, _public_movies)
+    except RuntimeError:
+        raise HTTPException(status_code=503, detail="Homepage snapshot is temporarily unavailable.") from None
+
+
+@app.on_event("startup")
+def _start_homepage_scheduler():
+    homepage_snapshot.start_scheduler(_database, _catalog, _public_movies)
+
+
 def current_identity(authorization: str | None = Header(default=None)) -> Identity:
     issuer = _supabase_issuer()
     if not issuer:
@@ -419,6 +440,10 @@ def current_identity(authorization: str | None = Header(default=None)) -> Identi
     user_meta = claim_values.get("user_metadata") or {}
     if not isinstance(user_meta, dict):
         user_meta = {}
+    app_meta = claim_values.get("app_metadata") or {}
+    if not isinstance(app_meta, dict):
+        app_meta = {}
+    provider = str(app_meta.get("provider") or "email").strip().lower() or "email"
     name = user_meta.get("full_name") or user_meta.get("name") or claim_values.get("name")
     avatar = _sanitize_avatar_url(user_meta.get("avatar_url") or user_meta.get("picture"))
     return Identity(
@@ -427,6 +452,7 @@ def current_identity(authorization: str | None = Header(default=None)) -> Identi
         email=claim_values.get("email"),
         name=name,
         avatar_url=avatar,
+        provider=provider,
     )
 
 
@@ -509,6 +535,7 @@ def me(identity: Identity = Depends(current_identity)):
                 profile_schema_ready = False
         except RuntimeError:
             storage_warning = "Supabase is unavailable. Saved lists may not be current."
+    preferred_list = [i for i in (profile or {}).get("preferred_industries", []) if normalize_industry(i) in ALL_INDUSTRIES]
     return {
         "id": identity.user_id,
         "name": identity.name,
@@ -516,12 +543,12 @@ def me(identity: Identity = Depends(current_identity)):
         "avatar_url": _sanitize_avatar_url(profile.get("avatar_url") if profile else None) or identity.avatar_url,
         "role": role,
         "storage_enabled": db is not None,
-        "can_change_password": True,
+        "can_change_password": identity.provider != "google",
         "storage_warning": storage_warning,
         "profile": profile,
         "profile_schema_ready": profile_schema_ready,
         "library": library,
-        "industries": ["All", *ALL_INDUSTRIES],
+        "industries": ["All", *preferred_list] if preferred_list else ["All", *ALL_INDUSTRIES],
     }
 
 
@@ -586,7 +613,24 @@ def upsert_profile(body: ProfileRequest, identity: Identity = Depends(current_id
         return {"profile": profile}
     except ValueError as error:
         raise HTTPException(status_code=409, detail=str(error)) from None
-    except RuntimeError:
+    except DatabaseError as error:
+        logger.error(
+            "POST /api/profile failed: %s: %s (status=%s code=%s details=%s hint=%s)",
+            type(error).__name__, error, error.status_code, error.code, error.details, error.hint,
+        )
+        if error.status_code == 404 or error.code in ("42P01", "PGRST205", "42703", "PGRST204"):
+            raise HTTPException(
+                status_code=503,
+                detail="Profile database schema is missing. Run migration_profiles_preferences.sql (and migration_profiles.sql) in Supabase SQL Editor.",
+            ) from None
+        if error.code == "23514":
+            raise HTTPException(status_code=422, detail=f"Profile validation failed: {error.details or error}") from None
+        raise HTTPException(
+            status_code=503,
+            detail=f"Your profile could not be saved: {error} ({error.code or error.status_code or 'database error'}).",
+        ) from None
+    except RuntimeError as error:
+        logger.error("POST /api/profile failed: %s: %s", type(error).__name__, error)
         raise HTTPException(status_code=503, detail="Your profile could not be saved right now.") from None
 
 
@@ -621,52 +665,34 @@ def update_preferences(body: PreferencesRequest, identity: Identity = Depends(cu
 
 def _send_bug_report_email(report: dict[str, Any]) -> bool:
     to_addr = _env("BUG_REPORT_TO")
-    if not to_addr:
+    resend_key = _env("RESEND_API_KEY")
+    if not to_addr or not resend_key:
         return False
-    subject = f"[LEEP Bug] [{report['category']}] {report['title']}"
+    from_addr = _env("BUG_REPORT_FROM") or "onboarding@resend.dev"
+    subject = f"[LEEP bug] {report['title']}"
+    display_name = str(report.get("display_name") or "LEEP member")
+    username = str(report.get("username") or "unknown")
+    reported_at = str(report.get("reported_at") or report.get("created_at") or datetime.utcnow().isoformat() + "Z")
     body_html = (
         f"<h2>LEEP Bug Report #{html.escape(str(report.get('id', '')))}</h2>"
-        f"<p><strong>Category:</strong> {html.escape(report['category'])}</p>"
-        f"<p><strong>Title:</strong> {html.escape(report['title'])}</p>"
-        f"<p><strong>Description:</strong><br/>{html.escape(report['description']).replace(chr(10), '<br/>')}</p>"
-        f"<p><strong>Page:</strong> {html.escape(report['page_url'])}<br/>"
-        f"<strong>Screen:</strong> {html.escape(report['screen_size'])}<br/>"
-        f"<strong>Browser:</strong> {html.escape(report['user_agent'])}</p>"
+        f"<p><strong>Category:</strong> {html.escape(str(report.get('category') or 'Other'))}</p>"
+        f"<p><strong>Title:</strong> {html.escape(str(report.get('title') or ''))}</p>"
+        f"<p><strong>Description:</strong><br/>{html.escape(str(report.get('description') or '')).replace(chr(10), '<br/>')}</p>"
+        f"<p><strong>User:</strong> {html.escape(display_name)} (@{html.escape(username)})<br/>"
+        f"<strong>Time:</strong> {html.escape(reported_at)}<br/>"
+        f"<strong>Page:</strong> {html.escape(str(report.get('page_url') or ''))}<br/>"
+        f"<strong>Screen:</strong> {html.escape(str(report.get('screen_size') or ''))}<br/>"
+        f"<strong>Browser:</strong> {html.escape(str(report.get('user_agent') or ''))}</p>"
     )
-    resend_key = _env("RESEND_API_KEY")
-    from_addr = _env("BUG_REPORT_FROM") or _env("SMTP_USER") or "noreply@leep.local"
-    if resend_key:
-        try:
-            resp = requests.post(
-                "https://api.resend.com/emails",
-                headers={"Authorization": f"Bearer {resend_key}", "Content-Type": "application/json"},
-                json={"from": from_addr, "to": [to_addr], "subject": subject, "html": body_html},
-                timeout=(4, 10),
-            )
-            return resp.ok
-        except requests.RequestException:
-            return False
-
-    smtp_host = _env("SMTP_HOST")
-    smtp_user = _env("SMTP_USER")
-    smtp_password = _env("SMTP_PASSWORD")
-    if not smtp_host:
-        return False
-    smtp_port = int(_env("SMTP_PORT") or "587")
-    msg = EmailMessage()
-    msg["Subject"] = subject
-    msg["From"] = from_addr
-    msg["To"] = to_addr
-    msg.set_content(f"{report['title']}\n\n{report['description']}\n\nPage: {report['page_url']}")
-    msg.add_alternative(body_html, subtype="html")
     try:
-        with smtplib.SMTP(smtp_host, smtp_port, timeout=10) as server:
-            server.starttls()
-            if smtp_user and smtp_password:
-                server.login(smtp_user, smtp_password)
-            server.send_message(msg)
-        return True
-    except (OSError, smtplib.SMTPException):
+        resp = requests.post(
+            "https://api.resend.com/emails",
+            headers={"Authorization": f"Bearer {resend_key}", "Content-Type": "application/json"},
+            json={"from": from_addr, "to": [to_addr], "subject": subject, "html": body_html},
+            timeout=(4, 10),
+        )
+        return resp.ok
+    except requests.RequestException:
         return False
 
 
@@ -712,13 +738,56 @@ def submit_bug_report(body: BugReportRequest, identity: Identity = Depends(curre
         "screenshot_ref": screenshot_ref,
     }
     saved = report_row
+    prof = None
     if db:
         try:
             saved = db.save_bug_report(report_row)
+            prof = db.get_profile(identity.user_id)
         except RuntimeError:
             raise HTTPException(status_code=503, detail="Unable to save bug report right now.") from None
-    _send_bug_report_email(saved)
+    email_payload = {
+        **saved,
+        "display_name": (prof or {}).get("full_name") or identity.name or "LEEP member",
+        "username": (prof or {}).get("username") or "unknown",
+        "reported_at": saved.get("created_at") or datetime.utcnow().isoformat() + "Z",
+    }
+    _send_bug_report_email(email_payload)
     return {"ok": True, "message": "Thanks, your report was received."}
+
+
+@app.get("/api/me/wrapped")
+def me_wrapped(identity: Identity = Depends(current_identity)):
+    db = _database()
+    library = _saved_library(identity, db)
+    preferred: list[str] = []
+    if db:
+        try:
+            prof = db.get_profile(identity.user_id)
+            if prof and prof.get("preferred_industries"):
+                preferred = list(prof["preferred_industries"])
+        except RuntimeError:
+            preferred = []
+    return wrapped_module.build_wrapped(library, preferred_industries=preferred, tmdb_key=_env("TMDB_KEY"))
+
+
+@app.get("/api/wrapped/image")
+def wrapped_image_proxy(url: str = Query(default="", max_length=300)):
+    cleaned = url.strip()
+    if not cleaned.startswith("https://image.tmdb.org/t/p/"):
+        raise HTTPException(status_code=400, detail="Invalid image URL.")
+    try:
+        resp = requests.get(cleaned, timeout=(3, 8))
+        if not resp.ok:
+            raise HTTPException(status_code=404, detail="Image unavailable.")
+        from fastapi.responses import Response
+        content_type = resp.headers.get("content-type", "image/jpeg")
+        return Response(
+            content=resp.content,
+            media_type=content_type,
+            headers={"Cache-Control": "public, max-age=86400", "Access-Control-Allow-Origin": "*"},
+        )
+    except requests.RequestException:
+        raise HTTPException(status_code=502, detail="Image proxy unavailable.") from None
 
 
 @app.put("/api/me/library")
@@ -1101,8 +1170,42 @@ def home_section(
                           for movie, reason in mixed_picks(catalog, liked, watched, limit)]
         elif section == "editors-choice":
             movies = store.editors_choice(db)
+            target_inds = (
+                [catalog.industry] if catalog.industry != "All"
+                else list(catalog.preferred_industries or [])
+            )
+            if target_inds:
+                allowed_langs = {
+                    lang
+                    for ind in target_inds
+                    for lang in catalog_module.INDUSTRY_LANGUAGES.get(ind, [])
+                }
+                if allowed_langs:
+                    filtered = [
+                        row for row in movies
+                        if (row.get("movie") or {}).get("lang") in allowed_langs
+                    ]
+                    if filtered:
+                        movies = filtered
         elif section == "hidden-gems":
             movies = store.hidden_gems(db)
+            target_inds = (
+                [catalog.industry] if catalog.industry != "All"
+                else list(catalog.preferred_industries or [])
+            )
+            if target_inds:
+                allowed_langs = {
+                    lang
+                    for ind in target_inds
+                    for lang in catalog_module.INDUSTRY_LANGUAGES.get(ind, [])
+                }
+                if allowed_langs:
+                    filtered = [
+                        row for row in movies
+                        if (row.get("movie") or {}).get("lang") in allowed_langs
+                    ]
+                    if filtered:
+                        movies = filtered
         elif section == "collection":
             if collection not in ("World Cinema", "Indian Cinema"):
                 raise HTTPException(status_code=400, detail="Unknown collection.")
@@ -1432,8 +1535,8 @@ class RecommendationRequest(BaseModel):
 
 @app.post("/api/recommendations")
 def recommendations(body: RecommendationRequest, identity: Identity = Depends(current_identity)):
-    catalog = _catalog(body.industry)
     db = _database()
+    catalog = _catalog_for_identity(body.industry, identity, db)
     library = ({name: {} for name in NAMES} if body.liked is not None and body.watched is not None
                else _saved_library(identity, db))
     liked = list(body.liked.values()) if body.liked is not None else list(library["liked"].values())
@@ -1719,6 +1822,22 @@ def admin_action(body: AdminAction, identity: Identity = Depends(current_identit
         else:
             raise HTTPException(status_code=400, detail="Unknown administrator action.")
         store.clear()
+        refresh_map = {
+            "save-editor-choice": {"editors-choice"},
+            "update-editor-choice": {"editors-choice"},
+            "delete-editor-choice": {"editors-choice"},
+            "update-gem": {"hidden-gems"},
+            "save-gem-thresholds": {"hidden-gems"},
+            "refresh-gems": {"hidden-gems"},
+            "set-collection": {"collection"},
+            "move-collection-item": {"collection"},
+            "remove-collection-item": {"collection"},
+            "publish-movie": {"editors-choice", "hidden-gems", "collection"},
+        }
+        if action in refresh_map:
+            homepage_snapshot.trigger_background_refresh(
+                db, _catalog, _public_movies, force_sections=refresh_map[action]
+            )
         return {"ok": True}
     except HTTPException:
         raise

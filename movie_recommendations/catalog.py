@@ -50,6 +50,8 @@ WORLD_LANGUAGES = ["fr", "es", "it", "de", "zh", "fa", "sv", "pt", "tr", "pl", "
 INDIAN_LANGUAGES = ["hi", "ta", "te", "kn", "ml", "mr", "bn", "pa", "gu"]
 def normalize_industry(name):
     cleaned = str(name or "").strip() or "All"
+    if cleaned.lower() in ("all", "all preferred"):
+        return "All"
     if cleaned == "South Indian":
         return "Telugu"
     return INDUSTRY_ALIASES.get(cleaned, cleaned)

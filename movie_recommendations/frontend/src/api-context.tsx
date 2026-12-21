@@ -30,6 +30,33 @@ type AppData = {
 const emptyLibrary = (): Library => ({ liked: {}, watched: {}, reminders: {} })
 const AppDataContext = createContext<AppData | null>(null)
 
+function readDeviceLikes(accountId: string): Library['liked'] {
+  if (!accountId) return {}
+  try {
+    const raw = localStorage.getItem(`leep-likes:${accountId}`)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw) as unknown
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      localStorage.removeItem(`leep-likes:${accountId}`)
+      return {}
+    }
+    return parsed as Library['liked']
+  } catch {
+    try { localStorage.removeItem(`leep-likes:${accountId}`) } catch { /* Ignore */ }
+    return {}
+  }
+}
+
+function writeDeviceLikes(accountId: string, liked: Library['liked']): boolean {
+  if (!accountId) return false
+  try {
+    localStorage.setItem(`leep-likes:${accountId}`, JSON.stringify(liked))
+    return true
+  } catch {
+    return false
+  }
+}
+
 export function AppDataProvider({
   children,
   session,
@@ -89,6 +116,9 @@ export function AppDataProvider({
       return
     }
     let active = true
+    const sessionUserId = session.user?.id || ''
+    const initialLikes = readDeviceLikes(sessionUserId)
+    setLibrary((current) => ({ ...current, liked: initialLikes }))
     setProfileLoading(true)
     setProfileError('')
     const googleAvatar = sanitizeAvatarUrl(
@@ -107,8 +137,12 @@ export function AppDataProvider({
         setProfile(mergedProfile)
         if (result.storage_warning) setSyncError(result.storage_warning)
         if (result.profile?.default_industry) {
-          setIndustryState(result.profile.default_industry)
-          try { localStorage.setItem('leep-industry', result.profile.default_industry) } catch { /* Ignore */ }
+          const allowed = new Set(['All', ...(result.profile.preferred_industries || [])])
+          const nextDefault = result.profile.preferred_industries?.length && !allowed.has(result.profile.default_industry)
+            ? 'All'
+            : result.profile.default_industry
+          setIndustryState(nextDefault)
+          try { localStorage.setItem('leep-industry', nextDefault) } catch { /* Ignore */ }
         }
         const remote = result.library || emptyLibrary()
         if (result.storage_enabled) {
@@ -145,6 +179,11 @@ export function AppDataProvider({
   }, [request, session?.access_token, session?.user?.id, session?.user?.user_metadata?.avatar_url, session?.user?.user_metadata?.picture])
 
   useEffect(() => {
+    const accountId = profile?.id || session?.user?.id || ''
+    if (!accountId) return
+    if (!writeDeviceLikes(accountId, library.liked)) {
+      setSyncError('Browser storage is unavailable; liked movies may not survive a reload.')
+    }
     if (!profile || !libraryReady) return
     const key = `leep-library:${profile.id}`
     try {
@@ -153,20 +192,15 @@ export function AppDataProvider({
       setSyncError('Browser storage is unavailable; saved movies may not survive a reload.')
     }
     if (!profile.storage_enabled) return
+    const sig = JSON.stringify(library)
+    if (sig === JSON.stringify(lastSavedLibraryRef.current)) return
     const timer = window.setTimeout(() => {
       request<{ saved: boolean; library: Library }>('/api/me/library', {
         method: 'PUT',
-        body: JSON.stringify(library),
+        body: sig,
       })
         .then((result) => {
-          if (result.library) {
-            lastSavedLibraryRef.current = result.library
-            if (JSON.stringify(result.library) !== JSON.stringify(library)) {
-              setLibrary(result.library)
-            }
-          } else {
-            lastSavedLibraryRef.current = library
-          }
+          lastSavedLibraryRef.current = result.library || library
           setSyncError(result.saved ? '' : 'Saved on this browser only; Supabase is not configured.')
         })
         .catch((error: unknown) => {
@@ -175,7 +209,7 @@ export function AppDataProvider({
         })
     }, 350)
     return () => window.clearTimeout(timer)
-  }, [library, libraryReady, profile, request])
+  }, [library, libraryReady, profile, request, session?.user?.id])
 
   const setIndustry = useCallback((nextIndustry: string) => {
     setIndustryState(nextIndustry)
@@ -199,7 +233,16 @@ export function AppDataProvider({
   }, [profile, request])
 
   const applyUserProfile = useCallback((userProfile: UserProfile) => {
-    setProfile((current) => (current ? { ...current, profile: userProfile } : current))
+    setProfile((current) => {
+      if (!current) return current
+      const nextPreferred = userProfile.preferred_industries || []
+      const nextIndustries = nextPreferred.length > 0 ? ['All', ...nextPreferred] : current.industries
+      return {
+        ...current,
+        profile: userProfile,
+        industries: nextIndustries,
+      }
+    })
     if (userProfile.default_industry) {
       setIndustryState(userProfile.default_industry)
       try { localStorage.setItem('leep-industry', userProfile.default_industry) } catch { /* Ignore */ }
@@ -207,8 +250,12 @@ export function AppDataProvider({
   }, [])
 
   const toggleLibrary = useCallback((collection: keyof Library, movie: Library['liked'][string]) => {
-    if (!session || !profile) {
+    if (!session) {
       setSyncError('Please log in to save movies to your library.')
+      return
+    }
+    if (collection !== 'liked' && !profile) {
+      setSyncError('Account is still loading; please try again in a moment.')
       return
     }
     setSyncError('')
@@ -219,7 +266,12 @@ export function AppDataProvider({
       const updated = { ...current[collection] }
       if (updated[movie.id]) delete updated[movie.id]
       else updated[movie.id] = movie
-      return { ...current, [collection]: updated }
+      const next = { ...current, [collection]: updated }
+      if (collection === 'liked') {
+        const accountId = profile?.id || session.user?.id || ''
+        writeDeviceLikes(accountId, updated)
+      }
+      return next
     })
   }, [profile, session])
 

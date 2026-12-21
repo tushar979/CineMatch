@@ -1,16 +1,215 @@
-import { useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useAppData } from '../api-context'
+import Icon from '../components/Icon'
+import LeepWrappedModal, { type WrappedData } from '../components/LeepWrappedModal'
 import { INDUSTRY_OPTIONS } from '../industries'
 import { getInitials, sanitizeAvatarUrl } from '../supabase'
 import type { Library, UserProfile } from '../types'
 
 type ProfileTab = 'wishlist' | 'liked' | 'watched'
 
+const wrappedCache = new Map<string, WrappedData>()
+
+function ProfileCardFront({
+  name,
+  username,
+  email,
+  role,
+  avatarUrl,
+  avatarFailed,
+  onAvatarError,
+  initials,
+  defaultIndustry,
+  preferredIndustries,
+  counts,
+  editingIndustries,
+  onEditIndustries,
+  canChangePassword,
+  onFlipWrapped,
+  onSignOut,
+}: {
+  name: string
+  username?: string
+  email?: string | null
+  role: string
+  avatarUrl: string | null
+  avatarFailed: boolean
+  onAvatarError: () => void
+  initials: string
+  defaultIndustry: string
+  preferredIndustries: string[]
+  counts: { liked: number; watched: number; wishlist: number }
+  editingIndustries: boolean
+  onEditIndustries: () => void
+  canChangePassword: boolean
+  onFlipWrapped: () => void
+  onSignOut: () => void
+}) {
+  return (
+    <div className="profile-card-face profile-card-front">
+      <div className="profile-card-header">
+        <div className="profile-avatar-ring">
+          {avatarUrl && !avatarFailed ? (
+            <img
+              className="account-avatar-img large-avatar"
+              src={avatarUrl}
+              alt={`${name} profile photo`}
+              referrerPolicy="no-referrer"
+              onError={onAvatarError}
+            />
+          ) : (
+            <span className="account-avatar large-avatar" aria-hidden="true">{initials}</span>
+          )}
+        </div>
+        <div className="profile-identity-copy">
+          <div className="profile-name-row">
+            <h1>{name}</h1>
+            <span className="profile-role-badge">{role === 'admin' ? 'Administrator' : 'Member'}</span>
+          </div>
+          <p className="profile-email-line">
+            {username ? `@${username} · ` : ''}
+            <span>{email || 'Signed in with your Leep account.'}</span>
+          </p>
+        </div>
+        <button
+          type="button"
+          className="profile-wrapped-flip-btn"
+          onClick={onFlipWrapped}
+          aria-label="Flip card to view Leep Wrapped"
+        >
+          <Icon name="sparkles" size={16} />
+          <span>Wrapped</span>
+        </button>
+      </div>
+
+      <div className="profile-stats-row" aria-label="Library stats">
+        <div className="profile-stat-pill">
+          <strong>{counts.liked}</strong>
+          <span>Liked</span>
+        </div>
+        <div className="profile-stat-pill">
+          <strong>{counts.watched}</strong>
+          <span>Watched</span>
+        </div>
+        <div className="profile-stat-pill">
+          <strong>{counts.wishlist}</strong>
+          <span>Wishlist</span>
+        </div>
+      </div>
+
+      <div className="profile-info-grid">
+        <div className="profile-detail-block">
+          <span className="profile-field-label">Email</span>
+          <strong className="profile-detail-value">{email || 'Unavailable'}</strong>
+        </div>
+        <div className="profile-detail-block">
+          <span className="profile-field-label">Default industry</span>
+          <div className="profile-chip-row">
+            <span className="profile-industry-chip is-default">
+              {defaultIndustry === 'All' && preferredIndustries.length > 0 ? 'All preferred' : defaultIndustry}
+            </span>
+          </div>
+        </div>
+        <div className="profile-detail-block profile-detail-span">
+          <span className="profile-field-label">Preferred industries</span>
+          {preferredIndustries.length > 0 ? (
+            <div className="profile-chip-row">
+              {preferredIndustries.map((item) => (
+                <span key={item} className="profile-industry-chip">{item}</span>
+              ))}
+            </div>
+          ) : (
+            <div className="profile-empty-industries">
+              <span>No industries selected yet</span>
+              <button type="button" className="secondary-button" onClick={onEditIndustries}>
+                Add industries
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div className="profile-card-actions">
+        <button type="button" className="secondary-button" onClick={onEditIndustries}>
+          {editingIndustries ? 'Close industries editor' : 'Edit industries'}
+        </button>
+        {canChangePassword && (
+          <Link className="profile-text-link" to="/reset-password">Change password</Link>
+        )}
+        <button className="quiet-outline-button" type="button" onClick={onSignOut}>
+          Log out
+        </button>
+      </div>
+    </div>
+  )
+}
+
+function ProfileCardBack({
+  name,
+  wrappedLoading,
+  wrappedError,
+  wrappedData,
+  onFlipBack,
+  onOpenWrapped,
+}: {
+  name: string
+  wrappedLoading: boolean
+  wrappedError: string
+  wrappedData: WrappedData | null
+  onFlipBack: () => void
+  onOpenWrapped: () => void
+}) {
+  return (
+    <div className="profile-card-face profile-card-back">
+      <div className="profile-back-top">
+        <span className="wrapped-arcade-label">LEEP WRAPPED</span>
+        <button type="button" className="quiet-outline-button" onClick={onFlipBack}>
+          Back to profile
+        </button>
+      </div>
+
+      <div className="profile-back-body">
+        <h2>{name}&apos;s Year in Film</h2>
+        {wrappedLoading ? (
+          <div className="wrapped-back-skeleton" aria-label="Loading your Wrapped stats">
+            <div className="skeleton-line" />
+            <div className="skeleton-line short" />
+          </div>
+        ) : wrappedError ? (
+          <p className="error-message" role="alert">{wrappedError}</p>
+        ) : wrappedData && !wrappedData.unlocked ? (
+          <p className="muted-copy">
+            {wrappedData.message || 'Like or watch a few movies to unlock your Wrapped.'}
+          </p>
+        ) : wrappedData ? (
+          <>
+            <p className="muted-copy">
+              Built from {wrappedData.unique_count} saved movies — top genre{' '}
+              <strong>{wrappedData.top_genre?.name || 'Mixed'}</strong>
+              {wrappedData.favourite_actor ? ` · starring ${wrappedData.favourite_actor.name}` : ''}.
+            </p>
+            <button type="button" className="primary-link wrapped-open-btn" onClick={onOpenWrapped}>
+              View my Leep Wrapped
+            </button>
+          </>
+        ) : (
+          <p className="muted-copy">Preparing your Leep Wrapped…</p>
+        )}
+      </div>
+    </div>
+  )
+}
+
 export default function AccountPage() {
-  const { profile, library, toggleLibrary, openMovie, syncError, request, applyUserProfile, signOut } = useAppData()
+  const { profile, session, library, toggleLibrary, openMovie, syncError, request, applyUserProfile, signOut } = useAppData()
   const [activeTab, setActiveTab] = useState<ProfileTab>('wishlist')
   const [avatarFailed, setAvatarFailed] = useState(false)
+  const [flipped, setFlipped] = useState(false)
+  const [wrappedOpen, setWrappedOpen] = useState(false)
+  const [wrappedData, setWrappedData] = useState<WrappedData | null>(null)
+  const [wrappedLoading, setWrappedLoading] = useState(false)
+  const [wrappedError, setWrappedError] = useState('')
   const [editingIndustries, setEditingIndustries] = useState(false)
   const [preferredIndustries, setPreferredIndustries] = useState<string[]>(
     () => profile?.profile?.preferred_industries || [],
@@ -26,6 +225,44 @@ export default function AccountPage() {
   const username = profile?.profile?.username
   const avatarUrl = !avatarFailed ? sanitizeAvatarUrl(profile?.avatar_url || profile?.profile?.avatar_url) : null
   const initials = getInitials(name, profile?.email)
+  const isGoogleUser = session?.user?.app_metadata?.provider === 'google'
+  const canChangePassword = profile?.can_change_password !== false && !isGoogleUser
+
+  const wrappedCacheKey = useMemo(() => {
+    const uid = profile?.id || session?.user?.id || 'guest'
+    const likedIds = Object.keys(library.liked).sort().join(',')
+    const watchedIds = Object.keys(library.watched).sort().join(',')
+    const wishIds = Object.keys(library.reminders).sort().join(',')
+    return `${uid}|${likedIds}|${watchedIds}|${wishIds}`
+  }, [library.liked, library.reminders, library.watched, profile?.id, session?.user?.id])
+
+  useEffect(() => {
+    if (!flipped) return
+    const cached = wrappedCache.get(wrappedCacheKey)
+    if (cached) {
+      setWrappedData(cached)
+      setWrappedError('')
+      setWrappedLoading(false)
+      return
+    }
+    let active = true
+    setWrappedLoading(true)
+    setWrappedError('')
+    request<WrappedData>('/api/me/wrapped')
+      .then((res) => {
+        if (!active) return
+        wrappedCache.set(wrappedCacheKey, res)
+        setWrappedData(res)
+      })
+      .catch((reason: unknown) => {
+        if (!active) return
+        setWrappedError(reason instanceof Error ? reason.message : 'Unable to load Leep Wrapped right now.')
+      })
+      .finally(() => {
+        if (active) setWrappedLoading(false)
+      })
+    return () => { active = false }
+  }, [flipped, request, wrappedCacheKey])
 
   const tabMeta: Record<ProfileTab, { label: string; collection: keyof Library; empty: string }> = {
     wishlist: {
@@ -94,101 +331,93 @@ export default function AccountPage() {
   return (
     <section className="account-page content-page">
       <p className="eyebrow">YOUR LEEP PROFILE</p>
-      <div className="profile-hero-row">
-        {avatarUrl ? (
-          <img
-            className="account-avatar-img large-avatar"
-            src={avatarUrl}
-            alt={`${name} profile photo`}
-            referrerPolicy="no-referrer"
-            onError={() => setAvatarFailed(true)}
-          />
-        ) : (
-          <span className="account-avatar large-avatar" aria-hidden="true">{initials}</span>
-        )}
-        <div>
-          <h1>{name}</h1>
-          <p className="page-description">
-            {username ? `@${username} · ` : ''}
-            <span>{profile?.email || 'Signed in with your Leep account.'}</span>
-          </p>
-        </div>
-      </div>
 
-      <div className="account-panel">
-        <div className="profile-info-grid">
-          <div>
-            <span className="profile-field-label">Email (read-only)</span>
-            <strong>{profile?.email || 'Unavailable'}</strong>
-          </div>
-          <div>
-            <span className="profile-field-label">Role</span>
-            <strong>{profile?.role === 'admin' ? 'Administrator' : 'Member'}</strong>
-          </div>
-          <div>
-            <span className="profile-field-label">Default industry</span>
-            <strong>{profile?.profile?.default_industry || 'All'}</strong>
-          </div>
-          <div>
-            <span className="profile-field-label">Preferred industries</span>
-            <strong>{profile?.profile?.preferred_industries?.join(', ') || 'None selected'}</strong>
-          </div>
-        </div>
-
-        <div className="auth-card-actions">
-          <button
-            type="button"
-            className="secondary-button"
-            onClick={() => {
+      <div className={`profile-card-scene${flipped ? ' is-flipped' : ''}`}>
+        <div className="profile-card-inner">
+          <ProfileCardFront
+            name={name}
+            username={username}
+            email={profile?.email}
+            role={profile?.role || 'user'}
+            avatarUrl={avatarUrl}
+            avatarFailed={avatarFailed}
+            onAvatarError={() => setAvatarFailed(true)}
+            initials={initials}
+            defaultIndustry={profile?.profile?.default_industry || 'All'}
+            preferredIndustries={profile?.profile?.preferred_industries || []}
+            counts={{
+              liked: Object.keys(library.liked).length,
+              watched: Object.keys(library.watched).length,
+              wishlist: Object.keys(library.reminders).length,
+            }}
+            editingIndustries={editingIndustries}
+            onEditIndustries={() => {
               setPreferredIndustries(profile?.profile?.preferred_industries || [])
               setDefaultIndustry(profile?.profile?.default_industry || 'All')
               setEditingIndustries((open) => !open)
             }}
-          >
-            {editingIndustries ? 'Close industries editor' : 'Edit industries'}
-          </button>
-          <Link className="secondary-button" to="/reset-password">Change password</Link>
-          <button className="primary-link" type="button" onClick={() => void signOut()}>Log out</button>
+            canChangePassword={canChangePassword}
+            onFlipWrapped={() => setFlipped(true)}
+            onSignOut={() => void signOut()}
+          />
+          <ProfileCardBack
+            name={name}
+            wrappedLoading={wrappedLoading}
+            wrappedError={wrappedError}
+            wrappedData={wrappedData}
+            onFlipBack={() => setFlipped(false)}
+            onOpenWrapped={() => setWrappedOpen(true)}
+          />
         </div>
-
-        {prefMessage && <p className="success-message" role="status">{prefMessage}</p>}
-        {syncError && <p className="error-message">{syncError}</p>}
-
-        {editingIndustries && (
-          <div className="profile-industries-editor">
-            <div className="industry-chip-grid" role="group" aria-label="Preferred movie industries">
-              {INDUSTRY_OPTIONS.map((item) => {
-                const selected = preferredIndustries.includes(item.id)
-                return (
-                  <button
-                    type="button"
-                    key={item.id}
-                    className={`industry-chip${selected ? ' selected' : ''}`}
-                    aria-pressed={selected}
-                    onClick={() => toggleIndustry(item.id)}
-                  >
-                    <strong>{item.label}</strong>
-                    <span>{item.subtitle}</span>
-                  </button>
-                )
-              })}
-            </div>
-            <label className="profile-default-select">
-              Default industry
-              <select value={defaultIndustry} onChange={(event) => setDefaultIndustry(event.target.value)}>
-                <option value="All">All</option>
-                {preferredIndustries.map((id) => (
-                  <option key={id} value={id}>{id}</option>
-                ))}
-              </select>
-            </label>
-            {prefError && <p className="error-message" role="alert">{prefError}</p>}
-            <button type="button" className="primary-link" disabled={savingPrefs} onClick={() => void saveIndustries()}>
-              {savingPrefs ? 'Saving…' : 'Save industries'}
-            </button>
-          </div>
-        )}
       </div>
+
+      {wrappedOpen && wrappedData && wrappedData.unlocked && (
+        <LeepWrappedModal
+          data={wrappedData}
+          userName={name}
+          avatarUrl={avatarUrl}
+          initials={initials}
+          onClose={() => setWrappedOpen(false)}
+        />
+      )}
+
+      {prefMessage && <p className="success-message" role="status">{prefMessage}</p>}
+      {syncError && <p className="error-message">{syncError}</p>}
+
+      {editingIndustries && (
+        <div className="account-panel profile-industries-editor">
+          <div className="industry-chip-grid" role="group" aria-label="Preferred movie industries">
+            {INDUSTRY_OPTIONS.map((item) => {
+              const selected = preferredIndustries.includes(item.id)
+              return (
+                <button
+                  type="button"
+                  key={item.id}
+                  className={`industry-chip${selected ? ' selected' : ''}`}
+                  aria-pressed={selected}
+                  onClick={() => toggleIndustry(item.id)}
+                >
+                  <strong>{item.label}</strong>
+                  <span>{item.subtitle}</span>
+                </button>
+              )
+            })}
+          </div>
+          <label className="profile-default-select">
+            Default industry
+            <select value={defaultIndustry} onChange={(event) => setDefaultIndustry(event.target.value)}>
+              <option value="All">All preferred</option>
+              {preferredIndustries.map((id) => (
+                <option key={id} value={id}>{id}</option>
+              ))}
+            </select>
+          </label>
+          {prefError && <p className="error-message" role="alert">{prefError}</p>}
+          <button type="button" className="primary-link" disabled={savingPrefs} onClick={() => void saveIndustries()}>
+            {savingPrefs ? 'Saving…' : 'Save industries'}
+          </button>
+        </div>
+      )}
 
       <section className="profile-library-section" aria-label="Your saved movie lists">
         <div className="profile-tabs" role="tablist" aria-label="Saved movie collections">
