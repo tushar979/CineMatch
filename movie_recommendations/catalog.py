@@ -1050,6 +1050,34 @@ class Catalog:
             _ACTOR_CACHE[cache_key] = (now + ACTOR_CACHE_TTL, result)
         return result
 
+    def full_actor_filmography(self, actor):
+        """Load the actor's complete deduplicated movie filmography across all languages/eras."""
+        if not self.live:
+            return self._local([m for m in MOVIES if actor["name"] in m["cast"]])
+        data = _get(self.key, f"/person/{actor['id']}/movie_credits")
+        raw_cast = data.get("cast") or []
+        excluded_genres = {99, 10770, 10763, 10764, 10767}
+        seen_ids = set()
+        cleaned = []
+        for m in raw_cast:
+            tid = m.get("id")
+            if not tid or tid in seen_ids:
+                continue
+            title = (m.get("title") or m.get("original_title") or "").strip()
+            release_date = (m.get("release_date") or "").strip()
+            if not title or not release_date:
+                continue
+            genre_ids = set(m.get("genre_ids") or [])
+            if genre_ids & excluded_genres:
+                continue
+            char_lower = str(m.get("character") or "").strip().lower()
+            if char_lower in ("self", "himself", "herself") or "archive footage" in char_lower:
+                continue
+            seen_ids.add(tid)
+            cleaned.append(m)
+        cleaned.sort(key=lambda m: float(m.get("popularity") or 0), reverse=True)
+        return self._convert(cleaned)
+
     def movies_of(self, actor, pages=5):
         if self.live:
             params = {"with_cast": actor["id"], "sort_by": "popularity.desc"}
@@ -1122,7 +1150,7 @@ class Catalog:
 
 
 def recommend(library, liked, watched, limit=8):
-    """Rank unseen movies by the genres and actors they share with liked or watched ones."""
+    """Rank unseen movies by the genres and directors they share with liked or watched ones (no actors)."""
     seen = {m["id"] for m in liked + watched}
     scored = []
     for movie in library:
@@ -1130,11 +1158,17 @@ def recommend(library, liked, watched, limit=8):
             continue
         best, total, reason = 0, 0, ""
         for past, verb in [(m, "watched") for m in watched] + [(m, "liked") for m in liked]:
-            score = (len(set(movie["genres"]) & set(past["genres"]))
-                     + 2 * len(set(movie["cast"]) & set(past["cast"])))
+            shared_genres = set(movie["genres"]) & set(past["genres"])
+            same_director = bool(movie.get("director") and movie.get("director") == past.get("director"))
+            score = len(shared_genres) + (3 if same_director else 0)
             total += score
             if score > best:
-                best, reason = score, f"Because you {verb} {past['title']}"
+                best = score
+                reason = (
+                    f"Same director as {past['title']} ({movie['director']})"
+                    if same_director
+                    else f"Because you {verb} {past['title']}"
+                )
         scored.append((total, movie.get("rating") or 0, movie, reason))
     scored.sort(key=lambda row: row[:2], reverse=True)
     return [(movie, reason) for _, _, movie, reason in scored[:limit]]

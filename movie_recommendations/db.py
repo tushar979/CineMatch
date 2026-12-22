@@ -758,6 +758,42 @@ class Database:
             pass
         self.setting_put(f"homepage_snapshot:{snapshot_id}", row)
 
+    def get_homepage_cache(self, cache_key):
+        try:
+            rows = self._call(
+                "GET",
+                "homepage_cache",
+                {"cache_key": f"eq.{cache_key}", "select": "cache_key,payload,updated_at"},
+            )
+            if rows:
+                return rows[0]
+        except RuntimeError:
+            pass
+        val = self.setting_get(f"homepage_cache:{cache_key}")
+        if isinstance(val, dict):
+            return val
+        return None
+
+    def save_homepage_cache(self, cache_key, payload):
+        now_iso = datetime.now(timezone.utc).isoformat()
+        row = {
+            "cache_key": cache_key,
+            "payload": payload,
+            "updated_at": now_iso,
+        }
+        try:
+            self._call(
+                "POST",
+                "homepage_cache",
+                {"on_conflict": "cache_key"},
+                row,
+                "resolution=merge-duplicates,return=minimal",
+            )
+            return
+        except RuntimeError:
+            pass
+        self.setting_put(f"homepage_cache:{cache_key}", {"cache_key": cache_key, "payload": payload, "updated_at": now_iso})
+
     def gem_ids(self):
         """App ids of every film already judged (any status), so a refresh does not repeat or undo admin choices."""
         rows = self._call("GET", "hidden_gems", {"select": "movies(app_id)"})

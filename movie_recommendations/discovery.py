@@ -226,7 +226,6 @@ def _facts(info):
     credits = info.get("credits") or {}
     return {
         "directors": {c["id"]: c["name"] for c in credits.get("crew", []) if c.get("job") == "Director"},
-        "cast": {c["id"]: (c["name"], c.get("gender")) for c in credits.get("cast", [])[:8]},
         "keywords": {k["name"] for k in (info.get("keywords") or {}).get("keywords", [])},
         "genres": {g["name"] for g in info.get("genres", [])},
         "story": info.get("overview") or "",
@@ -234,30 +233,27 @@ def _facts(info):
 
 
 def _explain(facts, liked, counts):
-    """Score a candidate against the likes. Returns (score, reason), or (0, '') if nothing connects."""
+    """Score a candidate against the likes using director, story, keywords, and genres (no actors)."""
     signals = []  # (strength, text)
-    for kind, weight in (("directors", 3), ("cast", 2)):
-        for person_id, value in facts[kind].items():
-            count = counts[kind][person_id]
-            if not count:
-                continue
-            name = value if kind == "directors" else value[0]
-            films = [title for title, f in liked if person_id in f[kind]]
-            strength = weight * min(count, 4) ** 2
-            if kind == "directors":
-                text = (f"Because you liked several films directed by {name}" if len(films) > 1
-                        else f"Directed by {name}, like {films[0]}")
-            else:
-                role = {1: "actress", 2: "actor"}.get(value[1], "performer")
-                text = (f"Features {role} {name}, from {len(films)} films you liked" if len(films) > 1
-                        else f"Features {role} {name}, like {films[0]}")
-            signals.append((strength, text))
+    for person_id, name in facts["directors"].items():
+        count = counts["directors"][person_id]
+        if not count:
+            continue
+        films = [title for title, f in liked if person_id in f["directors"]]
+        strength = 3 * min(count, 4) ** 2
+        text = (
+            f"Same director as {films[0]} ({name})"
+            if len(films) == 1
+            else f"Because you liked several films directed by {name}"
+        )
+        signals.append((strength, text))
+
     themes = [k for k in facts["keywords"] if counts["keywords"][k]]
     if themes:
         strength = min(sum(min(counts["keywords"][k], 4) ** 2 for k in themes), 24)
         top = sorted(themes, key=lambda k: (-counts["keywords"][k], k))[:2]
         source = max(liked, key=lambda row: len(facts["keywords"] & row[1]["keywords"]))[0]
-        signals.append((strength, f"Similar story themes to {source} ({', '.join(top)})"))
+        signals.append((strength, f"Because you liked {source}: similar {', '.join(top)} story"))
 
     similarity, closest = 0, ""
     if facts["story"]:
@@ -270,11 +266,11 @@ def _explain(facts, liked, counts):
         except ValueError:
             pass
     if similarity >= 0.1:
-        signals.append((similarity * 10, f"Similar story to {closest}"))
+        signals.append((similarity * 10, f"Because you liked {closest}: similar story"))
 
     shared_genres = max(liked, key=lambda row: len(facts["genres"] & row[1]["genres"]))
     overlap = facts["genres"] & shared_genres[1]["genres"]
-    genre_score = sum(min(counts["genres"][g], 4) for g in facts["genres"]) * 0.5
+    genre_score = sum(min(counts["genres"][g], 4) for g in facts["genres"]) * 0.65
     if not signals and len(overlap) < 2:
         return 0, ""  # one shared genre alone is too weak to recommend a film
     if not signals:
@@ -287,16 +283,20 @@ def personal_picks(catalog, liked_movies, limit=30, report=lambda message: None)
     ids = [int(m["id"][1:]) for m in liked_movies if m["id"].startswith("t")][-20:]
     if not ids:
         return [], "Like some real TMDB movies to get recommendations. Sample movies cannot be matched."
-    report("Reading the cast, directors and themes of your liked movies...")
+    report("Reading the directors, genres and themes of your saved movies...")
     details = _details(catalog.key, ids)
     infos = [info for info in details.values() if info]
     if not infos:
         raise RuntimeError("Could not load details of your liked movies from TMDB")
     liked = [(info["title"], _facts(info)) for info in infos]
-    counts = {kind: Counter() for kind in ("directors", "cast", "keywords", "genres")}
-    for _, facts in liked:
+    counts = {kind: Counter() for kind in ("directors", "keywords", "genres")}
+    total_liked = max(1, len(liked))
+    for idx, (_, facts) in enumerate(liked):
+        # Recent likes count slightly more.
+        weight = 1.0 + (0.4 * idx / max(1, total_liked - 1)) if total_liked > 1 else 1.0
         for kind in counts:
-            counts[kind].update(set(facts[kind]))
+            for item in set(facts[kind]):
+                counts[kind][item] += weight
     favourites = {name for name, codes in INDUSTRIES.items()
                   if any(info.get("original_language") in codes for info in infos)}
 
@@ -315,7 +315,6 @@ def personal_picks(catalog, liked_movies, limit=30, report=lambda message: None)
         for info, (title, facts) in zip(infos, liked):
             profile.append(f"- {title} ({(info.get('release_date') or '')[:4]}). "
                            f"Directors: {', '.join(facts['directors'].values()) or 'unknown'}. "
-                           f"Cast: {', '.join(v[0] for v in facts['cast'].values()) or 'unknown'}. "
                            f"Genres: {', '.join(facts['genres']) or 'unknown'}. "
                            f"Story: {facts['story'][:200] or 'unknown'}")
         try:
@@ -337,11 +336,10 @@ def personal_picks(catalog, liked_movies, limit=30, report=lambda message: None)
             note = f"{providers} did not work ({error}). These picks use TMDB details only."
 
     report("Looking through related films on TMDB...")
-    people = [(i, "crew") for i, _ in counts["directors"].most_common(3)]
-    people += [(i, "cast") for i, _ in counts["cast"].most_common(3)]
+    people = [(i, "crew") for i, _ in counts["directors"].most_common(4)]
     credits = _fetch_many(catalog.key, [(f"/person/{i}/movie_credits", {}) for i, _ in people])
     for (_, part), reply in zip(people, credits):
-        add([m for m in (reply or {}).get(part, []) if part == "cast" or m.get("job") == "Director"])
+        add([m for m in (reply or {}).get(part, []) if m.get("job") == "Director"])
     for reply in _fetch_many(catalog.key, [(f"/movie/{i}/recommendations", {}) for i in ids[-8:]]):
         add((reply or {}).get("results", []))
 

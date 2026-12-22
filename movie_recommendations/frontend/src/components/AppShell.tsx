@@ -1,6 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { Link, NavLink, Outlet, useLocation } from 'react-router-dom'
 import { useAppData } from '../api-context'
+import { preloadRouteChunk } from '../cache/preloader'
 import { useRubberBandScroll } from '../hooks/useRubberBandScroll'
 import { getInitials, sanitizeAvatarUrl } from '../supabase'
 import BrandMark from './BrandMark'
@@ -52,6 +54,8 @@ function NavigationLink({
     <NavLink
       to={to}
       end={end}
+      onMouseEnter={() => preloadRouteChunk(to)}
+      onTouchStart={() => preloadRouteChunk(to)}
       onClick={() => onNavigate?.(to)}
       className={({ isActive }) =>
         `nav-link${isActive ? ' active' : ''}${desktopOnly ? ' nav-desktop-only' : ''}`
@@ -184,73 +188,76 @@ function CapsuleNavigation({
             ))}
           </div>
 
-          <div
-            className="bottom-sheet-backdrop mobile-more-backdrop"
-            role="presentation"
-            onClick={() => setMoreOpen(false)}
-          >
+          {typeof document !== 'undefined' && createPortal(
             <div
-              className="bottom-sheet mobile-more-sheet"
-              role="dialog"
-              aria-modal="true"
-              aria-label="More pages"
-              onClick={(event) => event.stopPropagation()}
-              onTouchStart={(event) => { sheetTouchStartY.current = event.touches[0]?.clientY ?? null }}
-              onTouchEnd={(event) => {
-                const startY = sheetTouchStartY.current
-                const endY = event.changedTouches[0]?.clientY ?? null
-                sheetTouchStartY.current = null
-                if (startY !== null && endY !== null && endY - startY > 55) {
-                  setMoreOpen(false)
-                }
-              }}
+              className="bottom-sheet-backdrop mobile-more-backdrop"
+              role="presentation"
+              onClick={() => setMoreOpen(false)}
             >
-              <div className="bottom-sheet-handle" aria-hidden="true" />
-              <div className="bottom-sheet-header">
-                <h2>More</h2>
-                <button
-                  type="button"
-                  className="bottom-sheet-close"
-                  aria-label="Close more menu"
-                  onClick={() => setMoreOpen(false)}
-                >
-                  <Icon name="close" size={18} />
-                </button>
-              </div>
-              <div className="bottom-sheet-options">
-                {moreLinks.map((item) => (
-                  <NavLink
-                    key={item.to}
-                    to={item.to}
+              <div
+                className="bottom-sheet mobile-more-sheet"
+                role="dialog"
+                aria-modal="true"
+                aria-label="More pages"
+                onClick={(event) => event.stopPropagation()}
+                onTouchStart={(event) => { sheetTouchStartY.current = event.touches[0]?.clientY ?? null }}
+                onTouchEnd={(event) => {
+                  const startY = sheetTouchStartY.current
+                  const endY = event.changedTouches[0]?.clientY ?? null
+                  sheetTouchStartY.current = null
+                  if (startY !== null && endY !== null && endY - startY > 55) {
+                    setMoreOpen(false)
+                  }
+                }}
+              >
+                <div className="bottom-sheet-handle" aria-hidden="true" />
+                <div className="bottom-sheet-header">
+                  <h2>More</h2>
+                  <button
+                    type="button"
+                    className="bottom-sheet-close"
+                    aria-label="Close more menu"
+                    onClick={() => setMoreOpen(false)}
+                  >
+                    <Icon name="close" size={18} />
+                  </button>
+                </div>
+                <div className="bottom-sheet-options">
+                  {moreLinks.map((item) => (
+                    <NavLink
+                      key={item.to}
+                      to={item.to}
+                      onClick={() => {
+                        setMoreOpen(false)
+                        if (pathname === item.to) onActiveClick()
+                      }}
+                      className={({ isActive }) => `bottom-sheet-option${isActive ? ' selected' : ''}`}
+                    >
+                      <span className="bottom-sheet-option-label">
+                        <Icon name={item.icon} size={18} />
+                        <span>{item.label}</span>
+                      </span>
+                      <Icon name="arrow-right" size={16} />
+                    </NavLink>
+                  ))}
+                  <button
+                    type="button"
+                    className="bottom-sheet-option"
                     onClick={() => {
+                      toggleTheme()
                       setMoreOpen(false)
-                      if (pathname === item.to) onActiveClick()
                     }}
-                    className={({ isActive }) => `bottom-sheet-option${isActive ? ' selected' : ''}`}
                   >
                     <span className="bottom-sheet-option-label">
-                      <Icon name={item.icon} size={18} />
-                      <span>{item.label}</span>
+                      <Icon name={theme === 'dark' ? 'sun' : 'moon'} size={18} />
+                      <span>Switch to {theme === 'dark' ? 'Light' : 'Dark'} theme</span>
                     </span>
-                    <Icon name="arrow-right" size={16} />
-                  </NavLink>
-                ))}
-                <button
-                  type="button"
-                  className="bottom-sheet-option"
-                  onClick={() => {
-                    toggleTheme()
-                    setMoreOpen(false)
-                  }}
-                >
-                  <span className="bottom-sheet-option-label">
-                    <Icon name={theme === 'dark' ? 'sun' : 'moon'} size={18} />
-                    <span>Switch to {theme === 'dark' ? 'Light' : 'Dark'} theme</span>
-                  </span>
-                </button>
+                  </button>
+                </div>
               </div>
-            </div>
-          </div>
+            </div>,
+            document.body,
+          )}
         </>
       )}
     </div>
@@ -492,10 +499,11 @@ export default function AppShell({
               <Icon name="github" />
               <span>GitHub</span>
             </a>
-            <span className="footer-social-unconfigured" title="Official Instagram profile URL has not been configured.">
+            <span className="footer-social-unconfigured" style={{ display: 'none' }} />
+            <a href="https://instagram.com/tushar.chaudhari17" target="_blank" rel="noopener noreferrer">
               <Icon name="instagram" />
-              <span>Instagram · profile not configured</span>
-            </span>
+              <span>@tushar.chaudhari17</span>
+            </a>
           </div>
           <p>Made with &lt;3 by LEEP.</p>
         </footer>

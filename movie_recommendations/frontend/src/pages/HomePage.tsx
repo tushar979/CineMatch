@@ -5,10 +5,13 @@ import {
   fetchHomepageVersion,
   fetchPublicHomepageSnapshot,
 } from '../cache/homepageSnapshotClient'
+import { scheduleHomePreload } from '../cache/preloader'
 import {
   readForYouCache,
+  readGenreCache,
   readHomepageSnapshot,
   writeForYouCache,
+  writeGenreCache,
   writeHomepageSnapshot,
   type HomepageSectionPayload,
   type HomepageSnapshotData,
@@ -120,6 +123,193 @@ function PublicHomeSection({
               emptyMessage="No movies are available in this section yet."
             />}
     </section>
+  )
+}
+
+const genreSections: { title: string; slug: string }[] = [
+  { title: 'Action Movies', slug: 'action' },
+  { title: 'Comedy Movies', slug: 'comedy' },
+  { title: 'Suspense Movies', slug: 'suspense' },
+  { title: 'Thriller Movies', slug: 'thriller' },
+  { title: 'Drama Movies', slug: 'drama' },
+  { title: 'Sci-Fi Movies', slug: 'sci-fi' },
+]
+
+function HomeGenreSection({ title, slug }: { title: string; slug: string }) {
+  const { request, industry, profile, openMovie } = useAppData()
+  const [visible, setVisible] = useState(false)
+  const [items, setItems] = useState<MovieItem[]>([])
+  const [loading, setLoading] = useState(false)
+  const [revealCount, setRevealCount] = useState(15)
+  const prefKey = (profile?.profile?.preferred_industries || []).join(',')
+  const cacheKey = `genre:${slug}:${industry}:${prefKey}`
+
+  useEffect(() => {
+    if (visible) return
+    const node = document.getElementById(`home-genre-${slug}`)
+    if (!node) return
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) {
+        setVisible(true)
+        observer.disconnect()
+      }
+    }, { rootMargin: '500px 0px' })
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [slug, visible])
+
+  useEffect(() => {
+    if (!visible) return
+    let active = true
+    setRevealCount(15)
+
+    async function loadGenre() {
+      const { entry, stale } = await readGenreCache(cacheKey)
+      if (!active) return
+      if (entry && entry.items.length > 0) {
+        setItems(entry.items)
+        setLoading(false)
+        if (!stale) return
+      } else {
+        setLoading(true)
+      }
+
+      try {
+        const params = new URLSearchParams({ genre: slug, industry, page: '1', limit: '30' })
+        const res = await request<{ items: MovieItem[] }>(`/api/home/genre?${params}`)
+        if (!active) return
+        const nextItems = res.items || []
+        setItems(nextItems)
+        if (nextItems.length > 0) {
+          await writeGenreCache(cacheKey, nextItems)
+        }
+      } catch {
+        // Keep cached items if available.
+      } finally {
+        if (active) setLoading(false)
+      }
+    }
+
+    void loadGenre()
+    return () => { active = false }
+  }, [cacheKey, industry, request, slug, visible])
+
+  if (!loading && items.length < 6 && visible) {
+    return null
+  }
+
+  return (
+    <section
+      className="home-section"
+      id={`home-genre-${slug}`}
+      aria-label={title}
+      onScrollCapture={(event) => {
+        const target = event.target as HTMLElement
+        if (target && target.classList?.contains('movie-rail')) {
+          if (target.scrollLeft + target.clientWidth >= target.scrollWidth - 220) {
+            setRevealCount((count) => Math.min(items.length, count + 15))
+          }
+        }
+      }}
+    >
+      <div className="section-heading">
+        <h2>{title}</h2>
+        <Link className="view-all-link" to={`/genre/${slug}`}>View all <Icon name="arrow-right" size={18} /></Link>
+      </div>
+      {loading && !items.length ? (
+        <SectionSkeleton title={title} to={`/genre/${slug}`} />
+      ) : (
+        <MovieGrid
+          items={items.slice(0, revealCount)}
+          onOpen={openMovie}
+          carousel
+          emptyMessage="No movies are available in this section yet."
+        />
+      )}
+    </section>
+  )
+}
+
+type ActorSpotlight = {
+  actor: {
+    id: string
+    name: string
+    photo: string | null
+    count: number
+  }
+  items: MovieItem[]
+}
+
+function ActorSpotlightSections() {
+  const { request, industry, library, openMovie, profile, session } = useAppData()
+  const [spotlights, setSpotlights] = useState<ActorSpotlight[]>([])
+  const accountKey = profile?.id || session?.user?.id || 'guest'
+  const savedCount = Object.keys(library.liked).length + Object.keys(library.watched).length + Object.keys(library.reminders).length
+  const cacheKey = `spotlights:${accountKey}:${industry}:${savedCount}`
+
+  useEffect(() => {
+    if (savedCount < 4) {
+      setSpotlights([])
+      return
+    }
+    let active = true
+    try {
+      const raw = localStorage.getItem(cacheKey)
+      if (raw) {
+        const parsed = JSON.parse(raw) as { expiresAt: number; spotlights: ActorSpotlight[] }
+        if (parsed && Array.isArray(parsed.spotlights)) {
+          setSpotlights(parsed.spotlights)
+          if (parsed.expiresAt > Date.now()) return
+        }
+      }
+    } catch {
+      // Ignore corrupt cache.
+    }
+
+    const params = new URLSearchParams({ industry, limit: '30' })
+    request<{ spotlights: ActorSpotlight[] }>(`/api/home/actor-spotlights?${params}`)
+      .then((res) => {
+        if (!active) return
+        const next = res.spotlights || []
+        setSpotlights(next)
+        try {
+          localStorage.setItem(cacheKey, JSON.stringify({ expiresAt: Date.now() + 30 * 60 * 1000, spotlights: next }))
+        } catch {
+          // Ignore storage quota errors.
+        }
+      })
+      .catch(() => {
+        // Keep existing spotlights on failure.
+      })
+    return () => { active = false }
+  }, [cacheKey, industry, request, savedCount])
+
+  if (!spotlights.length) return null
+
+  return (
+    <>
+      {spotlights.map((spot) => (
+        <section className="home-section" key={spot.actor.id} aria-label={`More of ${spot.actor.name}`}>
+          <div className="section-heading">
+            <div className="spotlight-heading-group">
+              {spot.actor.photo && (
+                <img
+                  className="spotlight-actor-avatar"
+                  src={spot.actor.photo}
+                  alt={spot.actor.name}
+                  width="36"
+                  height="36"
+                  loading="lazy"
+                />
+              )}
+              <h2>More of {spot.actor.name}</h2>
+            </div>
+            <Link className="view-all-link" to="/by-actor">View all <Icon name="arrow-right" size={18} /></Link>
+          </div>
+          <MovieGrid items={spot.items} onOpen={openMovie} carousel />
+        </section>
+      ))}
+    </>
   )
 }
 
@@ -261,7 +451,7 @@ function ForYouHomeSection({
 }
 
 export default function HomePage() {
-  const { request, openMovie } = useAppData()
+  const { request, openMovie, session, industry, profile, library } = useAppData()
   const [query, setQuery] = useState('')
   const [results, setResults] = useState<Movie[]>([])
   const [searchError, setSearchError] = useState('')
@@ -313,6 +503,18 @@ export default function HomePage() {
     void loadHomepage()
     return () => { active = false }
   }, [])
+
+  useEffect(() => {
+    if (snapshotLoading) return
+    return scheduleHomePreload({
+      isSignedIn: Boolean(session?.access_token),
+      accountKey: profile?.id || session?.user?.id || 'guest',
+      industry,
+      preferredIndustries: profile?.profile?.preferred_industries || [],
+      library,
+      request,
+    })
+  }, [industry, library, profile?.id, profile?.profile?.preferred_industries, request, session?.access_token, session?.user?.id, snapshotLoading])
 
   async function submitSearch(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -408,6 +610,10 @@ export default function HomePage() {
             />
           )
         })}
+        {genreSections.map((sec) => (
+          <HomeGenreSection key={sec.slug} title={sec.title} slug={sec.slug} />
+        ))}
+        <ActorSpotlightSections />
       </div>
     </>
   )

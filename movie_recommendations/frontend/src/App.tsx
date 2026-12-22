@@ -10,6 +10,7 @@ type Theme = 'dark' | 'light'
 
 const HomePage = lazy(() => import('./pages/HomePage'))
 const DiscoveryPage = lazy(() => import('./pages/DiscoveryPage'))
+const GenrePage = lazy(() => import('./pages/GenrePage'))
 const EditorialPage = lazy(() => import('./pages/EditorialPage'))
 const AdminPage = lazy(() => import('./pages/AdminPage'))
 const AccountPage = lazy(() => import('./pages/AccountPage'))
@@ -130,6 +131,14 @@ function AppRoutes({ theme, toggleTheme }: { theme: Theme; toggleTheme: () => vo
                 }
               />
             ))}
+            <Route
+              path="genre/:slug"
+              element={
+                <Suspense fallback={<div className="route-loading" aria-label="Loading page" />}>
+                  <GenrePage />
+                </Suspense>
+              }
+            />
             {(['editors-choice', 'hidden-gems', 'collection'] as const).map((section) => (
               <Route
                 key={section}

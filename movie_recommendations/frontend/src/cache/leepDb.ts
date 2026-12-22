@@ -1,12 +1,14 @@
 import type { MovieItem } from '../types'
 
 const DB_NAME = 'leep-cache-v1'
-const DB_VERSION = 1
+const DB_VERSION = 2
 const HOMEPAGE_STORE = 'homepage_snapshots'
 const FOR_YOU_STORE = 'for_you_cache'
+const GENRE_STORE = 'genre_cache'
 
 export const HOMEPAGE_CACHE_TTL_MS = 24 * 60 * 60 * 1000
 export const FOR_YOU_CACHE_TTL_MS = 6 * 60 * 60 * 1000
+export const GENRE_CACHE_STALE_MS = 30 * 60 * 1000
 
 export type HomepageSectionPayload = {
   items: MovieItem[]
@@ -45,6 +47,12 @@ export type ForYouCacheEntry = {
   note?: string
   updated_at: number
   expires_at: number
+}
+
+export type GenreCacheEntry = {
+  cache_key: string
+  items: MovieItem[]
+  updated_at: number
 }
 
 let dbPromise: Promise<IDBDatabase | null> | null = null
@@ -99,6 +107,9 @@ function openLeepDb(): Promise<IDBDatabase | null> {
         }
         if (!db.objectStoreNames.contains(FOR_YOU_STORE)) {
           db.createObjectStore(FOR_YOU_STORE, { keyPath: 'account_key' })
+        }
+        if (!db.objectStoreNames.contains(GENRE_STORE)) {
+          db.createObjectStore(GENRE_STORE, { keyPath: 'cache_key' })
         }
       }
       req.onsuccess = () => {
@@ -238,4 +249,30 @@ export async function writeForYouCache(
   }
   if (!isValidForYouCache(entry)) return false
   return idbPut(FOR_YOU_STORE, entry)
+}
+
+export async function readGenreCache(cacheKey: string): Promise<{
+  entry: GenreCacheEntry | null
+  stale: boolean
+}> {
+  ensurePersistentStorage()
+  const raw = await idbGet<unknown>(GENRE_STORE, cacheKey)
+  if (!raw || typeof raw !== 'object') return { entry: null, stale: false }
+  const rec = raw as Record<string, unknown>
+  if (typeof rec.cache_key !== 'string' || !Array.isArray(rec.items) || typeof rec.updated_at !== 'number') {
+    await idbDelete(GENRE_STORE, cacheKey)
+    return { entry: null, stale: false }
+  }
+  const stale = Date.now() - rec.updated_at > GENRE_CACHE_STALE_MS
+  return { entry: raw as GenreCacheEntry, stale }
+}
+
+export async function writeGenreCache(cacheKey: string, items: MovieItem[]): Promise<boolean> {
+  if (!cacheKey || !Array.isArray(items)) return false
+  ensurePersistentStorage()
+  return idbPut(GENRE_STORE, {
+    cache_key: cacheKey,
+    items,
+    updated_at: Date.now(),
+  })
 }

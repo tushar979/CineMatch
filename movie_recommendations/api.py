@@ -250,6 +250,8 @@ def _matches_filters(
         return False
     if era == "classic" and (not movie.get("year") or movie["year"] > current_year - 25):
         return False
+    if era == "2010s" and (not movie.get("year") or not (2010 <= movie["year"] <= 2019)):
+        return False
     if sort_by == "masterpieces" and (
         leep is None
         or float(leep) < 95
@@ -767,7 +769,22 @@ def me_wrapped(identity: Identity = Depends(current_identity)):
                 preferred = list(prof["preferred_industries"])
         except RuntimeError:
             preferred = []
-    return wrapped_module.build_wrapped(library, preferred_industries=preferred, tmdb_key=_env("TMDB_KEY"))
+    sig_parts = [
+        ",".join(sorted(library.get("liked", {}).keys())),
+        ",".join(sorted(library.get("watched", {}).keys())),
+        ",".join(sorted(library.get("reminders", {}).keys())),
+        ",".join(preferred),
+    ]
+    cache_key = f"{identity.user_id}:{hashlib.sha256('|'.join(sig_parts).encode()).hexdigest()[:16]}"
+    now = time.time()
+    with wrapped_module._WRAPPED_USER_LOCK:
+        cached = wrapped_module._WRAPPED_USER_CACHE.get(cache_key)
+        if cached and cached[0] > now:
+            return cached[1]
+    result = wrapped_module.build_wrapped(library, preferred_industries=preferred, tmdb_key=_env("TMDB_KEY"))
+    with wrapped_module._WRAPPED_USER_LOCK:
+        wrapped_module._WRAPPED_USER_CACHE[cache_key] = (now + wrapped_module.SPOTLIGHT_CACHE_TTL, result)
+    return result
 
 
 @app.get("/api/wrapped/image")
@@ -1030,6 +1047,215 @@ def trending_by_genre(
         raise HTTPException(status_code=502, detail="Trending movies are temporarily unavailable.") from None
 
 
+_GENRE_CACHE_LOCK = threading.Lock()
+_GENRE_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_GENRE_REFRESHING: set[str] = set()
+GENRE_CACHE_TTL = 1800
+
+_GENRE_SLUG_MAP = {
+    "action": "Action",
+    "comedy": "Comedy",
+    "thriller": "Thriller",
+    "drama": "Drama",
+    "sci-fi": "Sci-Fi",
+    "scifi": "Sci-Fi",
+    "suspense": "Mystery",
+}
+
+
+def _build_genre_payload(
+    slug: str,
+    industry: str,
+    page: int,
+    limit: int,
+    catalog: Catalog,
+    db: Database | None,
+) -> dict[str, Any]:
+    mapped = _GENRE_SLUG_MAP.get(slug)
+    if not mapped:
+        raise HTTPException(status_code=404, detail="Unknown genre section.")
+
+    collected: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    start_page = (page - 1) * 3 + 1
+    max_pages = 4 if page == 1 else 3
+    for page_num in range(start_page, start_page + max_pages):
+        batch_rows = catalog.trending_page(mapped, page_num, genres=[mapped])
+        if not batch_rows:
+            break
+        for movie in batch_rows:
+            if movie["id"] not in seen_ids:
+                seen_ids.add(movie["id"])
+                collected.append(movie)
+        if len(collected) >= max(30, limit):
+            break
+
+    if slug == "suspense" and collected:
+        thriller_rows = catalog.trending_page("Thriller", start_page, genres=["Thriller"]) or []
+        thriller_ids = {m["id"] for m in thriller_rows}
+        non_thriller = [m for m in collected if m["id"] not in thriller_ids]
+        if len(non_thriller) >= 6:
+            collected = non_thriller
+        collected.sort(
+            key=lambda m: (
+                0 if "suspense" in f"{m.get('title', '')} {m.get('story', '')}".lower() else 1,
+            ),
+        )
+
+    flat = _public_movies(collected[: max(30, limit)])
+    if flat:
+        ratings.prefetch(_env("TMDB_KEY"), _env("OMDB_API_KEY"), flat, wait_for=0.25, db=db)
+    rating_map = {m["id"]: ratings.get(m) for m in flat}
+    items = [{"movie": m, "reason": "", "rating": rating_map.get(m["id"])} for m in flat[:limit]]
+    return {
+        "genre": slug,
+        "industry": industry,
+        "page": page,
+        "items": items,
+        "has_more": len(collected) >= limit,
+    }
+
+
+@app.get("/api/home/actor-spotlights")
+def home_actor_spotlights(
+    industry: str = "All",
+    limit: int = Query(default=30, ge=1, le=60),
+    identity: Identity = Depends(current_identity),
+):
+    db = _database()
+    catalog = _catalog_for_identity(industry, identity, db)
+    library = _saved_library(identity, db)
+
+    target_inds = (
+        [catalog.industry] if catalog.industry != "All"
+        else list(catalog.preferred_industries or [])
+    )
+    allowed_langs: set[str] | None = None
+    if target_inds:
+        langs = {
+            lang
+            for ind in target_inds
+            for lang in catalog_module.INDUSTRY_LANGUAGES.get(ind, [])
+        }
+        if langs:
+            allowed_langs = langs
+
+    saved_sig = ",".join(sorted(
+        set(library.get("liked", {}).keys())
+        | set(library.get("watched", {}).keys())
+        | set(library.get("reminders", {}).keys())
+    ))
+    ind_sig = ",".join(sorted(target_inds))
+    cache_key = f"spotlights:{identity.user_id}:{ind_sig}:{hashlib.sha256(saved_sig.encode()).hexdigest()[:16]}"
+    now = time.time()
+    with wrapped_module._SPOTLIGHT_LOCK:
+        cached = wrapped_module._SPOTLIGHT_CACHE.get(cache_key)
+        if cached and cached[0] > now:
+            return {"spotlights": cached[1]}
+
+    spotlights = wrapped_module.build_actor_spotlights(
+        library,
+        allowed_languages=allowed_langs,
+        tmdb_key=_env("TMDB_KEY"),
+        limit=limit,
+    )
+    with wrapped_module._SPOTLIGHT_LOCK:
+        wrapped_module._SPOTLIGHT_CACHE[cache_key] = (now + wrapped_module.SPOTLIGHT_CACHE_TTL, spotlights)
+    return {"spotlights": spotlights}
+
+
+@app.get("/api/home/genre")
+def home_genre(
+    genre: str = Query(default="action", max_length=40),
+    industry: str = "All",
+    page: int = Query(default=1, ge=1, le=20),
+    limit: int = Query(default=30, ge=1, le=60),
+    identity: Identity = Depends(current_identity),
+):
+    slug = genre.strip().lower()
+    if slug not in _GENRE_SLUG_MAP:
+        raise HTTPException(status_code=404, detail="Unknown genre section.")
+    db = _database()
+    catalog = _catalog_for_identity(industry, identity, db)
+    pref_key = ",".join(catalog.preferred_industries or []) if catalog.industry == "All" else catalog.industry
+    cache_key = f"genre:{slug}:{pref_key}:p{page}:l{limit}"
+    now = time.time()
+
+    with _GENRE_CACHE_LOCK:
+        cached = _GENRE_CACHE.get(cache_key)
+        if cached:
+            expires_at, payload = cached
+            if expires_at > now:
+                return payload
+            if cache_key not in _GENRE_REFRESHING:
+                _GENRE_REFRESHING.add(cache_key)
+                threading.Thread(
+                    target=_refresh_genre_cache,
+                    args=(cache_key, slug, industry, page, limit, catalog, db),
+                    daemon=True,
+                ).start()
+            return payload
+
+    if db:
+        try:
+            row = db.get_homepage_cache(cache_key)
+            if isinstance(row, dict) and isinstance(row.get("payload"), dict) and row["payload"].get("items"):
+                payload = row["payload"]
+                updated_ts = homepage_snapshot._parse_iso(row.get("updated_at"))
+                is_stale = (now - updated_ts) >= GENRE_CACHE_TTL if updated_ts > 0 else True
+                with _GENRE_CACHE_LOCK:
+                    _GENRE_CACHE[cache_key] = (now + (60 if is_stale else GENRE_CACHE_TTL), payload)
+                if is_stale and cache_key not in _GENRE_REFRESHING:
+                    with _GENRE_CACHE_LOCK:
+                        _GENRE_REFRESHING.add(cache_key)
+                    threading.Thread(
+                        target=_refresh_genre_cache,
+                        args=(cache_key, slug, industry, page, limit, catalog, db),
+                        daemon=True,
+                    ).start()
+                return payload
+        except RuntimeError:
+            pass
+
+    try:
+        payload = _build_genre_payload(slug, industry, page, limit, catalog, db)
+        with _GENRE_CACHE_LOCK:
+            _GENRE_CACHE[cache_key] = (now + GENRE_CACHE_TTL, payload)
+        if db and payload.get("items"):
+            try:
+                db.save_homepage_cache(cache_key, payload)
+            except RuntimeError:
+                pass
+        return payload
+    except RuntimeError:
+        raise HTTPException(status_code=502, detail="Genre movies are temporarily unavailable.") from None
+
+
+def _refresh_genre_cache(
+    cache_key: str,
+    slug: str,
+    industry: str,
+    page: int,
+    limit: int,
+    catalog: Catalog,
+    db: Database | None,
+) -> None:
+    try:
+        payload = _build_genre_payload(slug, industry, page, limit, catalog, db)
+        with _GENRE_CACHE_LOCK:
+            _GENRE_CACHE[cache_key] = (time.time() + GENRE_CACHE_TTL, payload)
+        if db and payload.get("items"):
+            try:
+                db.save_homepage_cache(cache_key, payload)
+            except RuntimeError:
+                pass
+    except Exception:
+        logger.warning("Background genre cache refresh failed for %s", cache_key, exc_info=True)
+    finally:
+        with _GENRE_CACHE_LOCK:
+            _GENRE_REFRESHING.discard(cache_key)
+
+
 @app.get("/api/home/{section}")
 def home_section(
     section: str,
@@ -1106,7 +1332,7 @@ def home_section(
                     db,
                     page_rows,
                     filters,
-                    skip_biography_genre_check=(section == "trending" and catalog.live),
+                    skip_biography_genre_check=False,
                 )
                 metadata_map.update(page_meta)
                 collected.extend(matched)
@@ -1427,10 +1653,41 @@ def actors(
         raise HTTPException(status_code=502, detail="Actor search is temporarily unavailable.") from None
 
 
+_ACTOR_FILMOGRAPHY_LOCK = threading.Lock()
+_ACTOR_FILMOGRAPHY_CACHE: dict[tuple[str, bool], tuple[float, list[dict[str, Any]]]] = {}
+ACTOR_FILMOGRAPHY_TTL = 6 * 3600
+
+
+def _get_full_actor_filmography(catalog: Catalog, actor: dict[str, str]) -> list[dict[str, Any]]:
+    cache_key = (str(actor["id"]), bool(catalog.live))
+    now = time.time()
+    with _ACTOR_FILMOGRAPHY_LOCK:
+        cached = _ACTOR_FILMOGRAPHY_CACHE.get(cache_key)
+        if cached and cached[0] > now:
+            return cached[1]
+    movies = catalog.full_actor_filmography(actor)
+    with _ACTOR_FILMOGRAPHY_LOCK:
+        _ACTOR_FILMOGRAPHY_CACHE[cache_key] = (now + ACTOR_FILMOGRAPHY_TTL, movies)
+    return movies
+
+
+def _nearest_actor_suggestion(movies: list[dict[str, Any]], filters: dict[str, Any]) -> str | None:
+    if not movies:
+        return None
+    genre_counts: dict[str, int] = {}
+    for m in movies:
+        for g in (m.get("genres") or []):
+            genre_counts[g] = genre_counts.get(g, 0) + 1
+    if genre_counts:
+        top_g, count = max(genre_counts.items(), key=lambda kv: kv[1])
+        return f"{top_g} has {count} movie{'s' if count != 1 else ''}"
+    return None
+
+
 @app.get("/api/actors/{actor_id}/movies")
 def actor_movies(
     actor_id: str,
-    name: str,
+    name: str = "",
     image: str = "",
     industry: str = "All",
     limit: int = Query(default=30, ge=1, le=100),
@@ -1442,77 +1699,47 @@ def actor_movies(
     min_imdb: float | None = None,
     min_leep: float | None = None,
     hidden_gems_only: bool = False,
-    sort_by: str = "default",
     batch: int = Query(default=0, ge=0, le=20),
     identity: Identity = Depends(current_identity),
 ):
     actor = {"id": _movie_id(actor_id), "name": name[:200], "image": image[:1000]}
-    catalog = _catalog(industry)
+    catalog = _catalog("All")
     db = _database()
     filters = _parse_filter_params(
         genres=genres, era=era, year=year, language=language, country=country,
-        min_imdb=min_imdb, min_leep=min_leep, hidden_gems_only=hidden_gems_only, sort_by=sort_by,
+        min_imdb=min_imdb, min_leep=min_leep, hidden_gems_only=hidden_gems_only, sort_by="default",
     )
-    if _filters_active(filters) or batch > 0:
-        cache_key = (
-            "actor_movies", actor["id"], industry, limit, batch,
-            tuple(filters["selected_genres"]), filters["era"], filters["year"],
-            filters["language"], filters["country"], filters["min_imdb"],
-            filters["min_leep"], filters["hidden_gems_only"], filters["sort_by"], catalog.live,
-        )
-        now = time.time()
-        with _FILTER_CACHE_LOCK:
-            cached = _FILTER_CACHE.get(cache_key)
-            if cached and cached[0] > now:
-                return cached[1]
-        try:
-            target = max(15, limit)
-            collected: list[dict[str, Any]] = []
-            metadata_map: dict[str, dict[str, Any]] = {}
-            seen_ids: set[str] = set()
-            exhausted = False
-            start_page = batch * MAX_FILTER_PAGES + 1
-            for page_num in range(start_page, start_page + MAX_FILTER_PAGES):
-                raw_movies = catalog.movies_of_page(actor, page_num)
-                if not raw_movies:
-                    exhausted = True
-                    break
-                page_rows = [
-                    {"movie": movie, "reason": ""}
-                    for movie in raw_movies if movie["id"] not in seen_ids
-                ]
-                for row in page_rows:
-                    seen_ids.add(row["movie"]["id"])
-                matched, page_meta = _enrich_and_filter_batch(
-                    db,
-                    page_rows,
-                    filters,
-                    skip_biography_genre_check=(section == "trending" and catalog.live),
-                )
-                metadata_map.update(page_meta)
-                collected.extend(matched)
-                if len(collected) >= target:
-                    break
-            sorted_items = _sort_movie_items(collected, metadata_map, filters["sort_by"])
-            payload = {
-                "items": [item["movie"] for item in sorted_items[:limit]],
-                "movie_items": sorted_items[:limit],
-                "has_more": not exhausted and (len(sorted_items) > limit or len(collected) >= target),
-                "exhausted": exhausted,
-                "filter_metadata": {
-                    item["movie"]["id"]: metadata_map[item["movie"]["id"]]
-                    for item in sorted_items[:limit]
-                    if item["movie"]["id"] in metadata_map
-                },
-            }
-            with _FILTER_CACHE_LOCK:
-                _FILTER_CACHE[cache_key] = (now + FILTER_CACHE_TTL, payload)
-            return payload
-        except RuntimeError:
-            raise HTTPException(status_code=502, detail="Actor movies are temporarily unavailable.") from None
     try:
-        return {"items": catalog.movies_of(actor, limit // 20 + 2)[:limit]}
-    except RuntimeError:
+        full_list = _get_full_actor_filmography(catalog, actor)
+        page_rows = [{"movie": m, "reason": ""} for m in full_list]
+        matched, metadata_map = _enrich_and_filter_batch(
+            db,
+            page_rows,
+            filters,
+            skip_biography_genre_check=False,
+        )
+        total_matching = len(matched)
+        start = batch * limit
+        page_slice = matched[start : start + limit]
+        nearest = _nearest_actor_suggestion(full_list, filters) if total_matching == 0 else None
+        return {
+            "items": [item["movie"] for item in page_slice],
+            "movie_items": page_slice,
+            "total_matching": total_matching,
+            "total_all": len(full_list),
+            "nearest_suggestion": nearest,
+            "has_more": (start + limit) < total_matching,
+            "exhausted": True,
+            "filter_metadata": {
+                item["movie"]["id"]: metadata_map[item["movie"]["id"]]
+                for item in page_slice
+                if item["movie"]["id"] in metadata_map
+            },
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("GET /api/actors/%s/movies failed: %s", actor_id, exc)
         raise HTTPException(status_code=502, detail="Actor movies are temporarily unavailable.") from None
 
 
@@ -1571,7 +1798,7 @@ def recommendations(body: RecommendationRequest, identity: Identity = Depends(cu
                     db,
                     page_rows,
                     filters,
-                    skip_biography_genre_check=(section == "trending" and catalog.live),
+                    skip_biography_genre_check=False,
                 )
                     metadata_map.update(page_meta)
                     collected.extend(matched)

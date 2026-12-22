@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useAppData } from '../api-context'
+import BrandMark from '../components/BrandMark'
 import Icon from '../components/Icon'
 import LeepWrappedModal, { type WrappedData } from '../components/LeepWrappedModal'
 import { INDUSTRY_OPTIONS } from '../industries'
@@ -163,7 +164,10 @@ function ProfileCardBack({
   return (
     <div className="profile-card-face profile-card-back">
       <div className="profile-back-top">
-        <span className="wrapped-arcade-label">LEEP WRAPPED</span>
+        <div className="profile-back-brand">
+          <BrandMark />
+          <span className="wrapped-arcade-label">LEEP WRAPPED</span>
+        </div>
         <button type="button" className="quiet-outline-button" onClick={onFlipBack}>
           Back to profile
         </button>
@@ -184,13 +188,35 @@ function ProfileCardBack({
           </p>
         ) : wrappedData ? (
           <>
-            <p className="muted-copy">
-              Built from {wrappedData.unique_count} saved movies — top genre{' '}
-              <strong>{wrappedData.top_genre?.name || 'Mixed'}</strong>
-              {wrappedData.favourite_actor ? ` · starring ${wrappedData.favourite_actor.name}` : ''}.
-            </p>
+            <div className="wrapped-back-preview">
+              <div className="wrapped-preview-chip">
+                <span>Top Genre</span>
+                <strong>{wrappedData.top_genre?.name || 'Mixed'}</strong>
+              </div>
+              <div className="wrapped-preview-chip">
+                <span>Movies</span>
+                <strong>{wrappedData.unique_count}</strong>
+              </div>
+              <div className="wrapped-preview-chip">
+                <span>Watch Time</span>
+                <strong>{wrappedData.total_watch_time?.formatted || '—'}</strong>
+              </div>
+              {wrappedData.favourite_actor && (
+                <div className="wrapped-preview-actor">
+                  {wrappedData.favourite_actor.photo ? (
+                    <img
+                      src={wrappedData.favourite_actor.photo}
+                      alt={wrappedData.favourite_actor.name}
+                      referrerPolicy="no-referrer"
+                    />
+                  ) : (
+                    <span>{wrappedData.favourite_actor.name.slice(0, 2).toUpperCase()}</span>
+                  )}
+                </div>
+              )}
+            </div>
             <button type="button" className="primary-link wrapped-open-btn" onClick={onOpenWrapped}>
-              View my Leep Wrapped
+              Open my Wrapped
             </button>
           </>
         ) : (

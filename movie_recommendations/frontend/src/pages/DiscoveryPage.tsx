@@ -1,5 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { createPortal } from 'react-dom'
 import { useAppData } from '../api-context'
+import { readGenreCache } from '../cache/leepDb'
 import MovieGrid from '../components/MovieGrid'
 import { PageSkeleton } from '../components/Skeletons'
 import type { Movie, MovieFilterMetadata, MovieItem } from '../types'
@@ -39,6 +41,19 @@ type CachedFilterPayload = {
 const FILTER_CACHE_TTL_MS = 15 * 60 * 1000
 const filterResponseCache = new Map<string, CachedFilterPayload>()
 const actorSuggestionCache = new Map<string, { expiresAt: number; items: ActorItem[] }>()
+
+const SORT_LABELS: Record<SortValue, string> = {
+  default: 'Recommended',
+  newest: 'Newest',
+  oldest: 'Oldest',
+  'reviews-high': 'Most reviewed',
+  'reviews-low': 'Least reviewed',
+  'imdb-high': 'IMDb high-low',
+  'imdb-low': 'IMDb low-high',
+  'leep-high': 'LEEP high-low',
+  'leep-low': 'LEEP low-high',
+  masterpieces: 'Masterpieces',
+}
 
 function SortSelector({
   value,
@@ -222,14 +237,24 @@ export default function DiscoveryPage({ page }: { page: DiscoveryPageId }) {
   const [batch, setBatch] = useState(0)
   const [serverHasMore, setServerHasMore] = useState(false)
   const [serverExhausted, setServerExhausted] = useState(false)
+  const [actorTotalMatching, setActorTotalMatching] = useState<number | null>(null)
+  const [actorNearestSuggestion, setActorNearestSuggestion] = useState<string | null>(null)
   const [nextPageCursor, setNextPageCursor] = useState<number | null>(null)
   const maxLimit = page === 'for-you' ? 60 : 100
   const fetchLimit = Math.min(limit + 1, maxLimit)
 
-  const isFiltering = selectedGenres.length > 0
+  const showGenreFilter = page !== 'for-you'
+  const showSortControl = page !== 'by-actor' && page !== 'by-description'
+  const effectiveGenres = useMemo(
+    () => (showGenreFilter ? selectedGenres : []),
+    [selectedGenres, showGenreFilter],
+  )
+  const effectiveSortBy: SortValue = showSortControl ? sortBy : 'default'
+
+  const isFiltering = effectiveGenres.length > 0
     || releaseMonth !== 'All months'
     || releaseEra !== 'all'
-    || sortBy !== 'default'
+    || effectiveSortBy !== 'default'
     || Boolean(country || language || releaseYear || minimumImdb || minimumLeep)
     || hiddenGemsOnly
 
@@ -248,12 +273,12 @@ export default function DiscoveryPage({ page }: { page: DiscoveryPageId }) {
 
   const filterKey = useMemo(() => JSON.stringify({
     page,
-    industry,
+    industry: page === 'by-actor' ? 'All' : industry,
     actorId: actor?.id || '',
-    selectedGenres: [...selectedGenres].sort(),
+    selectedGenres: [...effectiveGenres].sort(),
     releaseMonth,
     releaseEra,
-    sortBy,
+    sortBy: effectiveSortBy,
     country,
     language,
     releaseYear,
@@ -263,11 +288,11 @@ export default function DiscoveryPage({ page }: { page: DiscoveryPageId }) {
     savedSignature,
     batch,
     limit,
-  }), [actor?.id, batch, country, hiddenGemsOnly, industry, language, limit, minimumImdb, minimumLeep, page, releaseEra, releaseMonth, releaseYear, savedSignature, selectedGenres, sortBy])
+  }), [actor?.id, batch, country, effectiveGenres, effectiveSortBy, hiddenGemsOnly, industry, language, limit, minimumImdb, minimumLeep, page, releaseEra, releaseMonth, releaseYear, savedSignature])
 
   const filterQueryParams = useMemo(() => {
     const params = new URLSearchParams()
-    if (selectedGenres.length) params.set('genres', selectedGenres.join(','))
+    if (effectiveGenres.length) params.set('genres', effectiveGenres.join(','))
     if (releaseEra !== 'all') params.set('era', releaseEra)
     if (releaseYear) params.set('year', releaseYear)
     if (language) params.set('language', language)
@@ -276,10 +301,10 @@ export default function DiscoveryPage({ page }: { page: DiscoveryPageId }) {
     if (minimumImdb && Number.isFinite(Number(minimumImdb))) params.set('min_imdb', minimumImdb)
     if (minimumLeep && Number.isFinite(Number(minimumLeep))) params.set('min_leep', minimumLeep)
     if (hiddenGemsOnly) params.set('hidden_gems_only', 'true')
-    if (sortBy !== 'default') params.set('sort_by', sortBy)
+    if (effectiveSortBy !== 'default') params.set('sort_by', effectiveSortBy)
     if (batch > 0) params.set('batch', String(batch))
     return params
-  }, [batch, country, hiddenGemsOnly, language, minimumImdb, minimumLeep, releaseEra, releaseMonth, releaseYear, selectedGenres, sortBy])
+  }, [batch, country, effectiveGenres, effectiveSortBy, hiddenGemsOnly, language, minimumImdb, minimumLeep, releaseEra, releaseMonth, releaseYear])
 
   useEffect(() => {
     if (page === 'liked-movies' || page === 'by-actor' || page === 'by-description') return
@@ -310,8 +335,18 @@ export default function DiscoveryPage({ page }: { page: DiscoveryPageId }) {
     }
 
     const controller = new AbortController()
+    let hasPreloaded = false
+    if (!serverFiltersActive && batch === 0 && (page === 'trending' || page === 'family')) {
+      void readGenreCache(`preload:${page}:${industry}`).then(({ entry }) => {
+        if (!controller.signal.aborted && entry && entry.items.length > 0) {
+          hasPreloaded = true
+          setItems(entry.items)
+          setLoading(false)
+        }
+      })
+    }
     setLoading(true)
-    if (batch === 0) {
+    if (batch === 0 && !hasPreloaded) {
       setItems([])
       setNextPageCursor(null)
     }
@@ -434,6 +469,16 @@ export default function DiscoveryPage({ page }: { page: DiscoveryPageId }) {
         setError('')
         return
       }
+      try {
+        const rawPreload = localStorage.getItem(`preload:actors:${industry}:${preferredIndustriesParam}`)
+        if (rawPreload) {
+          const parsed = JSON.parse(rawPreload) as { expiresAt: number; items: ActorItem[] }
+          if (parsed.expiresAt > Date.now() && Array.isArray(parsed.items)) {
+            setActors(parsed.items)
+            setError('')
+          }
+        }
+      } catch { /* Ignore */ }
     }
     const controller = new AbortController()
     const timer = window.setTimeout(() => {
@@ -487,21 +532,30 @@ export default function DiscoveryPage({ page }: { page: DiscoveryPageId }) {
     const params = new URLSearchParams({
       name: actor.name,
       image: actor.image,
-      industry,
+      industry: 'All',
       limit: String(requestLimit),
     })
-    if (serverFiltersActive) {
-      filterQueryParams.forEach((val, key) => params.set(key, val))
-    }
-    request<{ items: Movie[]; movie_items?: MovieItem[]; has_more?: boolean; exhausted?: boolean; filter_metadata?: Record<string, MovieFilterMetadata> }>(
+    filterQueryParams.forEach((val, key) => params.set(key, val))
+    request<{
+      items: Movie[]
+      movie_items?: MovieItem[]
+      total_matching?: number
+      nearest_suggestion?: string | null
+      has_more?: boolean
+      exhausted?: boolean
+      filter_metadata?: Record<string, MovieFilterMetadata>
+    }>(
       `/api/actors/${encodeURIComponent(actor.id)}/movies?${params}`,
       { signal: controller.signal },
     )
       .then((response) => {
+        if (controller.signal.aborted) return
         const nextItems = response.movie_items || (response.items || []).map((movie) => ({ movie }))
         const hasMore = Boolean(response.has_more)
         const exhausted = Boolean(response.exhausted)
         const meta = response.filter_metadata || {}
+        setActorTotalMatching(typeof response.total_matching === 'number' ? response.total_matching : nextItems.length)
+        setActorNearestSuggestion(response.nearest_suggestion || null)
         filterResponseCache.set(filterKey, {
           expiresAt: Date.now() + FILTER_CACHE_TTL_MS,
           items: nextItems,
@@ -615,9 +669,9 @@ export default function DiscoveryPage({ page }: { page: DiscoveryPageId }) {
     'leep-high': scoreValue,
     'leep-low': scoreValue,
   }
-  const sortValue = sortByValues[sortBy]
+  const sortValue = sortByValues[effectiveSortBy]
   if (sortValue) {
-    const descending = ['newest', 'reviews-high', 'imdb-high', 'leep-high'].includes(sortBy)
+    const descending = ['newest', 'reviews-high', 'imdb-high', 'leep-high'].includes(effectiveSortBy)
     sortedItems.sort((left, right) => {
       const leftValue = sortValue(left)
       const rightValue = sortValue(right)
@@ -648,8 +702,8 @@ export default function DiscoveryPage({ page }: { page: DiscoveryPageId }) {
   }
 
   const selectedFilterLabels = [
-    ...selectedGenres,
-    ...(releaseEra !== 'all' ? [releaseEra === 'recent' ? 'Recent movies' : 'Classic movies'] : []),
+    ...effectiveGenres,
+    ...(releaseEra !== 'all' ? [releaseEra === 'recent' ? 'Recent movies' : releaseEra === '2010s' ? '2010s' : 'Classic movies'] : []),
     ...(country ? [`Country: ${country}`] : []),
     ...(language ? [`Language: ${language}`] : []),
     ...(releaseYear ? [`Year: ${releaseYear}`] : []),
@@ -657,8 +711,55 @@ export default function DiscoveryPage({ page }: { page: DiscoveryPageId }) {
     ...(minimumLeep ? [`LEEP ≥ ${minimumLeep}`] : []),
     ...(hiddenGemsOnly ? ['Hidden Gems only'] : []),
     ...(releaseMonth !== 'All months' ? [`Release: ${releaseMonth}`] : []),
-    ...(sortBy !== 'default' ? [`Sort: ${sortBy.replace('-', ' ')}`] : []),
+    ...(effectiveSortBy !== 'default' ? [`Sort: ${effectiveSortBy.replace('-', ' ')}`] : []),
   ]
+
+  const [sortSheetOpen, setSortSheetOpen] = useState(false)
+  const [filtersSheetOpen, setFiltersSheetOpen] = useState(false)
+  const mobileGenreRowRef = useRef<HTMLDivElement>(null)
+  const sheetTouchStartY = useRef<number | null>(null)
+
+  const advancedFilterCount =
+    (releaseEra !== 'all' ? 1 : 0)
+    + (country ? 1 : 0)
+    + (language ? 1 : 0)
+    + (releaseYear ? 1 : 0)
+    + (minimumImdb ? 1 : 0)
+    + (minimumLeep ? 1 : 0)
+    + (hiddenGemsOnly ? 1 : 0)
+    + (releaseMonth !== 'All months' ? 1 : 0)
+
+  const removableFilterTags: { key: string; label: string; onRemove: () => void }[] = [
+    ...effectiveGenres.map((genre) => ({
+      key: `g:${genre}`,
+      label: genre,
+      onRemove: () => {
+        const next = selectedGenres.filter((g) => g !== genre)
+        resetPagination(next.length)
+        setSelectedGenres(next)
+      },
+    })),
+    ...(releaseEra !== 'all' ? [{
+      key: 'era',
+      label: releaseEra === 'recent' ? 'Recent movies' : releaseEra === '2010s' ? '2010s' : 'Classic movies',
+      onRemove: () => { resetPagination(); setReleaseEra('all') },
+    }] : []),
+    ...(country ? [{ key: 'country', label: `Country: ${country}`, onRemove: () => { resetPagination(); setCountry('') } }] : []),
+    ...(language ? [{ key: 'lang', label: `Language: ${language}`, onRemove: () => { resetPagination(); setLanguage('') } }] : []),
+    ...(releaseYear ? [{ key: 'year', label: `Year: ${releaseYear}`, onRemove: () => { resetPagination(); setReleaseYear('') } }] : []),
+    ...(minimumImdb ? [{ key: 'imdb', label: `IMDb ≥ ${minimumImdb}`, onRemove: () => { resetPagination(); setMinimumImdb('') } }] : []),
+    ...(minimumLeep ? [{ key: 'leep', label: `LEEP ≥ ${minimumLeep}`, onRemove: () => { resetPagination(); setMinimumLeep('') } }] : []),
+    ...(hiddenGemsOnly ? [{ key: 'gems', label: 'Hidden Gems', onRemove: () => { resetPagination(); setHiddenGemsOnly(false) } }] : []),
+    ...(releaseMonth !== 'All months' ? [{ key: 'month', label: releaseMonth, onRemove: () => { resetPagination(); setReleaseMonth('All months') } }] : []),
+    ...(effectiveSortBy !== 'default' ? [{ key: 'sort', label: `Sort: ${SORT_LABELS[effectiveSortBy]}`, onRemove: () => { resetPagination(); setSortBy('default') } }] : []),
+  ]
+
+  useEffect(() => {
+    const row = mobileGenreRowRef.current
+    if (!row) return
+    const selected = row.querySelector<HTMLElement>('.filter-chip.selected')
+    selected?.scrollIntoView({ inline: 'center', behavior: 'smooth', block: 'nearest' })
+  }, [selectedGenres])
 
   const displayedItems = (serverFiltersActive ? sortedItems : sortedItems.slice(0, limit)).map((item) => {
     const meta = activeFilterMetadata[item.movie.id]
@@ -701,40 +802,258 @@ export default function DiscoveryPage({ page }: { page: DiscoveryPageId }) {
       </header>
 
       {canShowMovieGrid && (
-        <section className="discovery-filters" aria-label="Movie filters">
-          <div className="genre-filter">
-            <h2>Genres</h2>
-            <div className="genre-chips" role="group" aria-label="Filter by genre">
-              {genreOptions.map((value) => {
-                const selected = selectedGenres.includes(value)
-                return (
-                  <button
-                    className={`filter-chip${selected ? ' selected' : ''}`}
-                    type="button"
-                    key={value}
-                    aria-pressed={selected}
-                    onClick={() => {
-                      const nextGenres = selected
-                        ? selectedGenres.filter((genre) => genre !== value)
-                        : [...selectedGenres, value]
-                      resetPagination(nextGenres.length)
-                      setSelectedGenres(nextGenres)
-                    }}
-                  >{value}</button>
-                )
-              })}
+        <>
+          {/* Compact phone-only filter bar (<= 768px) */}
+          <section className="mobile-filter-bar" aria-label="Compact movie filters">
+            {showGenreFilter && (
+              <div className="mobile-genre-scroll" ref={mobileGenreRowRef} role="group" aria-label="Filter by genre">
+                <button
+                  type="button"
+                  className={`filter-chip${selectedGenres.length === 0 ? ' selected' : ''}`}
+                  aria-pressed={selectedGenres.length === 0}
+                  onClick={() => {
+                    resetPagination(0)
+                    setSelectedGenres([])
+                  }}
+                >
+                  All
+                </button>
+                {genreOptions.map((value) => {
+                  const selected = selectedGenres.includes(value)
+                  return (
+                    <button
+                      className={`filter-chip${selected ? ' selected' : ''}`}
+                      type="button"
+                      key={value}
+                      aria-pressed={selected}
+                      onClick={() => {
+                        const nextGenres = selected
+                          ? selectedGenres.filter((genre) => genre !== value)
+                          : [...selectedGenres, value]
+                        resetPagination(nextGenres.length)
+                        setSelectedGenres(nextGenres)
+                      }}
+                    >
+                      {value}
+                    </button>
+                  )
+                })}
+              </div>
+            )}
+
+            <div className="mobile-filter-actions-row">
+              {showSortControl && (
+                <button
+                  type="button"
+                  className="mobile-filter-pill"
+                  aria-haspopup="dialog"
+                  aria-expanded={sortSheetOpen}
+                  onClick={() => setSortSheetOpen(true)}
+                >
+                  <span>Sort: {SORT_LABELS[effectiveSortBy]}</span>
+                  <span aria-hidden="true">▾</span>
+                </button>
+              )}
+              <button
+                type="button"
+                className={`mobile-filter-pill${advancedFilterCount > 0 ? ' has-active' : ''}`}
+                aria-haspopup="dialog"
+                aria-expanded={filtersSheetOpen}
+                onClick={() => setFiltersSheetOpen(true)}
+              >
+                <span>Filters</span>
+                {advancedFilterCount > 0 && <span className="mobile-filter-badge">{advancedFilterCount}</span>}
+              </button>
             </div>
-          </div>
-          <SortSelector
-            value={sortBy}
-            onChange={(nextSort) => { resetPagination(); setSortBy(nextSort) }}
-            reviewCountsAvailable={reviewCountsAvailable}
-          />
+
+            {removableFilterTags.length > 0 && (
+              <div className="mobile-active-tags" aria-live="polite">
+                {removableFilterTags.map((tag) => (
+                  <button
+                    key={tag.key}
+                    type="button"
+                    className="selected-filter-tag removable-filter-tag"
+                    onClick={tag.onRemove}
+                    aria-label={`Remove ${tag.label} filter`}
+                  >
+                    <span>{tag.label}</span>
+                    <span aria-hidden="true">×</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </section>
+
+          {sortSheetOpen && typeof document !== 'undefined' && createPortal(
+            <div className="bottom-sheet-backdrop" role="presentation" onClick={() => setSortSheetOpen(false)}>
+              <div
+                className="bottom-sheet"
+                role="dialog"
+                aria-modal="true"
+                aria-label="Sort movies"
+                onClick={(event) => event.stopPropagation()}
+                onTouchStart={(event) => { sheetTouchStartY.current = event.touches[0]?.clientY ?? null }}
+                onTouchEnd={(event) => {
+                  const startY = sheetTouchStartY.current
+                  const endY = event.changedTouches[0]?.clientY ?? null
+                  sheetTouchStartY.current = null
+                  if (startY !== null && endY !== null && endY - startY > 55) setSortSheetOpen(false)
+                }}
+              >
+                <div className="bottom-sheet-handle" aria-hidden="true" />
+                <div className="bottom-sheet-header">
+                  <h2>Sort by</h2>
+                  <button type="button" className="bottom-sheet-close" aria-label="Close sort" onClick={() => setSortSheetOpen(false)}>
+                    ×
+                  </button>
+                </div>
+                <div className="bottom-sheet-options">
+                  {(Object.keys(SORT_LABELS) as SortValue[]).map((opt) => {
+                    const disabled = (opt === 'reviews-high' || opt === 'reviews-low') && !reviewCountsAvailable
+                    const selected = sortBy === opt
+                    return (
+                      <button
+                        key={opt}
+                        type="button"
+                        disabled={disabled}
+                        className={`bottom-sheet-option${selected ? ' selected' : ''}`}
+                        onClick={() => {
+                          resetPagination()
+                          setSortBy(opt)
+                          setSortSheetOpen(false)
+                        }}
+                      >
+                        <span>{SORT_LABELS[opt]}</span>
+                        {selected && <span aria-hidden="true">✓</span>}
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+            </div>,
+            document.body,
+          )}
+
+          {filtersSheetOpen && typeof document !== 'undefined' && createPortal(
+            <div className="bottom-sheet-backdrop" role="presentation" onClick={() => setFiltersSheetOpen(false)}>
+              <div
+                className="bottom-sheet"
+                role="dialog"
+                aria-modal="true"
+                aria-label="Filter movies"
+                onClick={(event) => event.stopPropagation()}
+                onTouchStart={(event) => { sheetTouchStartY.current = event.touches[0]?.clientY ?? null }}
+                onTouchEnd={(event) => {
+                  const startY = sheetTouchStartY.current
+                  const endY = event.changedTouches[0]?.clientY ?? null
+                  sheetTouchStartY.current = null
+                  if (startY !== null && endY !== null && endY - startY > 55) setFiltersSheetOpen(false)
+                }}
+              >
+                <div className="bottom-sheet-handle" aria-hidden="true" />
+                <div className="bottom-sheet-header">
+                  <h2>Filters</h2>
+                  <button type="button" className="bottom-sheet-close" aria-label="Close filters" onClick={() => setFiltersSheetOpen(false)}>
+                    ×
+                  </button>
+                </div>
+                <div className="mobile-filters-sheet-fields">
+                  <label>Release era
+                    <select value={releaseEra} onChange={(event) => { resetPagination(); setReleaseEra(event.target.value) }}>
+                      <option value="all">Any release date</option>
+                      <option value="recent">Recent movies (last 5 years)</option>
+                      <option value="2010s">2010s (2010–2019)</option>
+                      <option value="classic">Classic movies (25+ years)</option>
+                    </select>
+                  </label>
+                  {page === 'upcoming' && (
+                    <label>Release month
+                      <select value={releaseMonth} onChange={(event) => { resetPagination(); setReleaseMonth(event.target.value) }}>
+                        <option>All months</option>{upcomingMonths.map((value) => <option key={value}>{value}</option>)}
+                      </select>
+                    </label>
+                  )}
+                  {countries.length > 0 && (
+                    <label>Country
+                      <select value={country} onChange={(event) => { resetPagination(); setCountry(event.target.value) }}>
+                        <option value="">All countries</option>{countries.map((value) => <option key={value}>{value}</option>)}
+                      </select>
+                    </label>
+                  )}
+                  {languages.length > 0 && (
+                    <label>Language
+                      <select value={language} onChange={(event) => { resetPagination(); setLanguage(event.target.value) }}>
+                        <option value="">All languages</option>{languages.map((value) => <option key={value} value={value}>{value.toUpperCase()}</option>)}
+                      </select>
+                    </label>
+                  )}
+                  {years.length > 0 && (
+                    <label>Release year
+                      <select value={releaseYear} onChange={(event) => { resetPagination(); setReleaseYear(event.target.value) }}>
+                        <option value="">All years</option>{years.map((value) => <option key={value}>{value}</option>)}
+                      </select>
+                    </label>
+                  )}
+                  <label>Minimum IMDb rating
+                    <input type="number" min="0" max="10" step="0.1" value={minimumImdb} onChange={(event) => { resetPagination(); setMinimumImdb(event.target.value) }} placeholder="Any" />
+                  </label>
+                  <label>Minimum LEEP score
+                    <input type="number" min="0" max="100" step="1" value={minimumLeep} onChange={(event) => { resetPagination(); setMinimumLeep(event.target.value) }} placeholder="Any" />
+                  </label>
+                  <label className="filter-checkbox">
+                    <input type="checkbox" checked={hiddenGemsOnly} onChange={(event) => { resetPagination(); setHiddenGemsOnly(event.target.checked) }} />
+                    Hidden Gems only
+                  </label>
+                </div>
+                <div className="mobile-filters-sheet-footer">
+                  <button type="button" className="secondary-button" onClick={clearFilters}>Reset</button>
+                  <button type="button" className="primary-link" onClick={() => setFiltersSheetOpen(false)}>Show results</button>
+                </div>
+              </div>
+            </div>,
+            document.body,
+          )}
+
+          {/* Desktop & tablet filter panel (>= 769px) */}
+          <section className="discovery-filters desktop-filters-panel" aria-label="Movie filters">
+            {showGenreFilter && (
+              <div className="genre-filter">
+                <h2>Genres</h2>
+                <div className="genre-chips" role="group" aria-label="Filter by genre">
+                  {genreOptions.map((value) => {
+                    const selected = selectedGenres.includes(value)
+                    return (
+                      <button
+                        className={`filter-chip${selected ? ' selected' : ''}`}
+                        type="button"
+                        key={value}
+                        aria-pressed={selected}
+                        onClick={() => {
+                          const nextGenres = selected
+                            ? selectedGenres.filter((genre) => genre !== value)
+                            : [...selectedGenres, value]
+                          resetPagination(nextGenres.length)
+                          setSelectedGenres(nextGenres)
+                        }}
+                      >{value}</button>
+                    )
+                  })}
+                </div>
+              </div>
+            )}
+          {showSortControl && (
+            <SortSelector
+              value={effectiveSortBy}
+              onChange={(nextSort) => { resetPagination(); setSortBy(nextSort) }}
+              reviewCountsAvailable={reviewCountsAvailable}
+            />
+          )}
           <div className="advanced-filters">
             <label>Release era
               <select value={releaseEra} onChange={(event) => { resetPagination(); setReleaseEra(event.target.value) }}>
                 <option value="all">Any release date</option>
                 <option value="recent">Recent movies (last 5 years)</option>
+                <option value="2010s">2010s (2010–2019)</option>
                 <option value="classic">Classic movies (25+ years)</option>
               </select>
             </label>
@@ -777,11 +1096,17 @@ export default function DiscoveryPage({ page }: { page: DiscoveryPageId }) {
               Hidden Gems only
             </label>
           </div>
-          {(isFiltering || selectedFilterLabels.length > 0) && !loading && (
+          {(isFiltering || selectedFilterLabels.length > 0 || (page === 'by-actor' && actorTotalMatching !== null)) && !loading && (
             <div className="selected-filters" aria-live="polite">
-              <span>{displayedItems.length} matching movies</span>
+              <span>
+                {page === 'by-actor' && actorTotalMatching !== null
+                  ? `${actorTotalMatching} movie${actorTotalMatching === 1 ? '' : 's'}`
+                  : `${displayedItems.length} matching movies`}
+              </span>
               {selectedFilterLabels.map((label) => <span className="selected-filter-tag" key={label}>{label}</span>)}
-              <button type="button" className="clear-filters-button" onClick={clearFilters}>Clear all filters</button>
+              {(isFiltering || selectedFilterLabels.length > 0) && (
+                <button type="button" className="clear-filters-button" onClick={clearFilters}>Clear all filters</button>
+              )}
             </div>
           )}
           {fewerThanFifteenNotice && (
@@ -791,6 +1116,7 @@ export default function DiscoveryPage({ page }: { page: DiscoveryPageId }) {
           )}
           {filterMetadataError && <p className="muted-copy filter-data-note">Saved LEEP and review-volume data could not be loaded; those filters are unavailable.</p>}
         </section>
+        </>
       )}
       {page === 'by-actor' && !actor && (
         <>
@@ -838,16 +1164,30 @@ export default function DiscoveryPage({ page }: { page: DiscoveryPageId }) {
       {loading && !items.length ? <PageSkeleton /> : (
         <>
           {canShowMovieGrid && !error && (
-            <MovieGrid
-              items={displayedItems}
-              onOpen={openMovie}
-              upcoming={page === 'upcoming'}
-              emptyMessage={page === 'liked-movies'
-                ? 'No liked movies yet. Save a film with the heart button to see it here.'
-                : page === 'for-you'
-                  ? 'No recommendations are available yet. Like or mark films as watched, then try again.'
-                  : 'No movies match these filters. Try changing your selection.'}
-            />
+            <>
+              <MovieGrid
+                items={displayedItems}
+                onOpen={openMovie}
+                upcoming={page === 'upcoming'}
+                emptyMessage={page === 'liked-movies'
+                  ? 'No liked movies yet. Save a film with the heart button to see it here.'
+                  : page === 'for-you'
+                    ? 'No recommendations are available yet. Like or mark films as watched, then try again.'
+                    : isFiltering
+                      ? 'No movies match these filters.'
+                      : 'No movies are available here yet.'}
+              />
+              {displayedItems.length === 0 && isFiltering && (
+                <div className="show-more-wrap">
+                  {page === 'by-actor' && actorNearestSuggestion && (
+                    <p className="muted-copy" style={{ marginBottom: 8 }}>Suggestion: {actorNearestSuggestion}</p>
+                  )}
+                  <button type="button" className="secondary-button" onClick={clearFilters}>
+                    Reset filters
+                  </button>
+                </div>
+              )}
+            </>
           )}
           {series.length > 0 && (
             <section className="related-series">

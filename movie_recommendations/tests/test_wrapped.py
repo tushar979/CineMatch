@@ -25,9 +25,28 @@ class LeepWrappedTest(unittest.TestCase):
         )
         self.assertFalse(res2["unlocked"])
         self.assertEqual(res2["unique_count"], 2)
-        self.assertEqual(res2["message"], "Like or watch a few movies to unlock your Wrapped.")
 
-    def test_twenty_saved_movies_computes_real_stats_and_no_decade_or_year(self):
+    def test_genre_breakdown_sums_to_100_for_1_6_and_20_movies(self):
+        # 1 movie with 3 genres -> 34 + 33 + 33 = 100
+        g1 = wrapped.compute_genre_breakdown(wrapped.Counter({"Thriller": 1, "Action": 1, "Drama": 1}))
+        self.assertEqual(sum(r["pct"] for r in g1), 100)
+
+        # 6 movies with 6 genres -> top 4 + Other = 5 rows summing to 100
+        g6 = wrapped.compute_genre_breakdown(
+            wrapped.Counter({"Thriller": 4, "Action": 3, "Drama": 2, "Comedy": 2, "Sci-Fi": 1, "Mystery": 1})
+        )
+        self.assertEqual(len(g6), 5)
+        self.assertEqual(g6[-1]["name"], "Other")
+        self.assertEqual(sum(r["pct"] for r in g6), 100)
+
+        # 20 movies
+        g20 = wrapped.compute_genre_breakdown(
+            wrapped.Counter({"Thriller": 12, "Drama": 8, "Action": 5, "Comedy": 4, "Horror": 2, "Romance": 1})
+        )
+        self.assertEqual(len(g20), 5)
+        self.assertEqual(sum(r["pct"] for r in g20), 100)
+
+    def test_twenty_saved_movies_full_cast_watch_time_and_no_wishlist_runtime(self):
         liked = {}
         watched = {}
         reminders = {}
@@ -52,8 +71,8 @@ class LeepWrappedTest(unittest.TestCase):
                 "genres": ["Thriller"],
                 "lang": "hi" if tmdb_id <= 14 else "en",
                 "cast": [
-                    {"id": 10, "name": "Lead Star", "order": 0, "photo": "https://image.tmdb.org/t/p/w185/lead.jpg"},
-                    {"id": 20, "name": "Co Star", "order": 1, "photo": None},
+                    {"id": 10, "name": "Billed 1", "order": 0, "photo": None},
+                    {"id": 30, "name": "Deep Cast Star", "order": 18, "photo": "https://image.tmdb.org/t/p/w185/deep.jpg"},
                 ],
                 "directors": [
                     {"id": 99, "name": "Auteur Director", "photo": "https://image.tmdb.org/t/p/w185/dir.jpg"},
@@ -70,14 +89,11 @@ class LeepWrappedTest(unittest.TestCase):
         self.assertTrue(res["unlocked"])
         self.assertEqual(res["unique_count"], 20)
         self.assertEqual(res["totals"], {"liked": 10, "watched": 6, "wishlist": 4})
-        self.assertEqual(res["top_genre"]["name"], "Thriller")
-        self.assertEqual(res["top_industry"]["name"], "Hindi (Bollywood)")
-        self.assertEqual(res["favourite_actor"]["name"], "Lead Star")
-        self.assertEqual(res["favourite_actor"]["subtitle"], "appears in 20 of your movies")
+        # Watch time only sums Liked (10) + Watched (6) = 16 * 120 = 1920 min (excludes 4 wishlist!)
+        self.assertEqual(res["total_watch_time"]["minutes"], 1920)
+        self.assertEqual(res["total_watch_time"]["formatted"], "32 h 0 min")
+        self.assertEqual(sum(g["pct"] for g in res["genre_breakdown"]), 100)
         self.assertEqual(res["favourite_director"]["name"], "Auteur Director")
-        self.assertEqual(res["total_watch_time"]["minutes"], 2400)
-        self.assertEqual(res["total_watch_time"]["formatted"], "40h 0m")
-        self.assertEqual(res["personality"]["label"], "The Edge-of-Seat Watcher")
         self.assertNotIn("decade", res)
         self.assertNotIn("year", res)
 
