@@ -6,7 +6,6 @@ import { preloadRouteChunk } from '../cache/preloader'
 import { useRubberBandScroll } from '../hooks/useRubberBandScroll'
 import { getInitials, sanitizeAvatarUrl } from '../supabase'
 import BrandMark from './BrandMark'
-import BugReportDialog from './BugReportDialog'
 import Icon, { type IconName } from './Icon'
 import type { Profile } from '../types'
 
@@ -294,7 +293,6 @@ export default function AppShell({
 }) {
   const [profileMenuOpen, setProfileMenuOpen] = useState(false)
   const [industrySheetOpen, setIndustrySheetOpen] = useState(false)
-  const [bugDialogOpen, setBugDialogOpen] = useState(false)
   const [avatarFailed, setAvatarFailed] = useState(false)
   const profileMenuRef = useRef<HTMLDivElement>(null)
   const rubberBandRef = useRef<HTMLDivElement>(null)
@@ -415,18 +413,6 @@ export default function AppShell({
                   <Icon name="sliders" size={17} />
                   <span>Preferences</span>
                 </NavLink>
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="dropdown-item"
-                  onClick={() => {
-                    setProfileMenuOpen(false)
-                    setBugDialogOpen(true)
-                  }}
-                >
-                  <Icon name="message-square" size={17} />
-                  <span>Report a bug</span>
-                </button>
                 {profile.role === 'admin' && (
                   <NavLink to="/admin" role="menuitem" className="dropdown-item" onClick={() => setProfileMenuOpen(false)}>
                     <Icon name="settings" size={17} />
@@ -527,16 +513,6 @@ export default function AppShell({
           <p>Made with &lt;3 by LEEP.</p>
         </footer>
       </div>
-      <button
-        type="button"
-        className="floating-bug-button"
-        onClick={() => setBugDialogOpen(true)}
-        aria-label="Report a bug"
-      >
-        <Icon name="message-square" size={16} />
-        <span>Report a bug</span>
-      </button>
-      {bugDialogOpen && <BugReportDialog onClose={() => setBugDialogOpen(false)} />}
     </div>
   )
 }

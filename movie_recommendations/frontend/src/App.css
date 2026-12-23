@@ -2994,43 +2994,6 @@ h3 {
   font-size: 28px;
 }
 
-/* Floating bug report button */
-.floating-bug-button {
-  position: fixed;
-  right: 18px;
-  bottom: 18px;
-  z-index: 55;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 40px;
-  padding: 0 14px;
-  border: 1px solid var(--lp-border);
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--lp-card) 90%, transparent);
-  color: var(--lp-text);
-  font-size: 12px;
-  font-weight: 600;
-  box-shadow: 0 8px 24px var(--shadow);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  cursor: pointer;
-}
-
-.floating-bug-button:hover {
-  border-color: var(--accent);
-  color: var(--lp-link);
-}
-
-@media (max-width: 768px) {
-  .floating-bug-button {
-    right: 14px;
-    bottom: calc(82px + env(safe-area-inset-bottom));
-    min-height: 44px;
-    padding: 0 12px;
-  }
-}
-
 /* Leep Wrapped 9:16 Story Viewer & 1080x1920 Export */
 .wrapped-overlay {
   position: fixed;
