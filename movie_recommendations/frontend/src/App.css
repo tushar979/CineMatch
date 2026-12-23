@@ -2126,7 +2126,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  min-height: 48px;
+  min-height: 44px;
   padding: 10px 14px;
   border: 1px solid var(--lp-border);
   border-radius: 12px;
@@ -2135,7 +2135,42 @@
   font-size: 14px;
   font-weight: 600;
   text-align: left;
+  text-decoration: none;
   cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, transform 120ms ease;
+}
+
+.bottom-sheet-option:hover,
+.bottom-sheet-option:focus-visible {
+  background: var(--lp-hover);
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--lp-border));
+  text-decoration: none;
+}
+
+.bottom-sheet-option:active {
+  transform: scale(0.99);
+}
+
+.more-dropdown-item {
+  justify-content: space-between;
+  min-height: 44px;
+  text-decoration: none;
+}
+
+.more-item-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.more-item-arrow {
+  opacity: 0.65;
+}
+
+@media (min-width: 769px) {
+  .mobile-more-backdrop {
+    display: none;
+  }
 }
 
 .bottom-sheet-option.selected {

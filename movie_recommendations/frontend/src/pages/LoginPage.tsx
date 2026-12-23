@@ -1,10 +1,14 @@
 import { useState, type FormEvent } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 import BrandMark from '../components/BrandMark'
 import { supabase } from '../supabase'
 
 export default function LoginPage() {
   const navigate = useNavigate()
+  const location = useLocation()
+  const routeState = location.state as { from?: string; message?: string } | null
+  const redirectTo = routeState?.from && routeState.from.startsWith('/') ? routeState.from : '/'
+  const redirectNotice = routeState?.message || ''
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
@@ -30,7 +34,7 @@ export default function LoginPage() {
         setError('Check your email to verify your account before signing in.')
         return
       }
-      navigate('/', { replace: true })
+      navigate(redirectTo, { replace: true })
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Unable to sign in.')
     } finally {
@@ -43,7 +47,7 @@ export default function LoginPage() {
     setError('')
     const { error: oauthError } = await supabase.auth.signInWithOAuth({
       provider: 'google',
-      options: { redirectTo: window.location.origin },
+      options: { redirectTo: `${window.location.origin}${redirectTo}` },
     })
     if (oauthError) setError(oauthError.message)
   }
@@ -55,6 +59,11 @@ export default function LoginPage() {
         <p className="eyebrow">WELCOME BACK</p>
         <h1>Log in to Leep</h1>
         <p className="page-description">Sign in to access your movie lists, preferences, and tailored recommendations.</p>
+        {redirectNotice && (
+          <div className="sync-notice" role="status" style={{ marginBottom: 14 }}>
+            {redirectNotice}
+          </div>
+        )}
 
         <button type="button" className="google-auth-button" onClick={() => void continueWithGoogle()}>
           Continue with Google

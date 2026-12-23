@@ -37,6 +37,28 @@ function readTheme(): Theme {
   return systemTheme()
 }
 
+function SignedOutRedirect() {
+  const location = useLocation()
+  const needsLikedNotice = location.pathname === '/liked-movies'
+  return (
+    <Navigate
+      to="/login"
+      replace
+      state={{
+        from: `${location.pathname}${location.search}`,
+        message: needsLikedNotice ? 'Sign in to see your liked movies' : undefined,
+      }}
+    />
+  )
+}
+
+function AuthenticatedLoginRedirect() {
+  const location = useLocation()
+  const state = location.state as { from?: string } | null
+  const target = state?.from && state.from.startsWith('/') ? state.from : '/'
+  return <Navigate to={target} replace />
+}
+
 function ScrollToTop() {
   const { pathname } = useLocation()
 
@@ -182,7 +204,7 @@ function AppRoutes({ theme, toggleTheme }: { theme: Theme; toggleTheme: () => vo
                 </Suspense>
               }
             />
-            <Route path="login" element={<Navigate to="/" replace />} />
+            <Route path="login" element={<AuthenticatedLoginRedirect />} />
             <Route path="signup" element={<Navigate to="/" replace />} />
             <Route path="onboarding" element={<Navigate to="/" replace />} />
             <Route
@@ -267,7 +289,7 @@ function App() {
             <Route path="/signup" element={<SignupPage />} />
             <Route path="/forgot-password" element={<ForgotPasswordPage />} />
             <Route path="/reset-password" element={<ResetPasswordPage />} />
-            <Route path="*" element={<Navigate to="/login" replace />} />
+            <Route path="*" element={<SignedOutRedirect />} />
           </Routes>
         </Suspense>
       ) : (

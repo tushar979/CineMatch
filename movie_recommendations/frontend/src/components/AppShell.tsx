@@ -67,6 +67,23 @@ function NavigationLink({
   )
 }
 
+function useIsMobile(breakpoint = 768): boolean {
+  const [isMobile, setIsMobile] = useState(() =>
+    typeof window !== 'undefined' ? window.matchMedia(`(max-width: ${breakpoint}px)`).matches : false,
+  )
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const media = window.matchMedia(`(max-width: ${breakpoint}px)`)
+    const update = () => setIsMobile(media.matches)
+    update()
+    media.addEventListener('change', update)
+    return () => media.removeEventListener('change', update)
+  }, [breakpoint])
+
+  return isMobile
+}
+
 function CapsuleNavigation({
   onActiveClick,
   theme,
@@ -84,10 +101,13 @@ function CapsuleNavigation({
   const [indicator, setIndicator] = useState({ x: 0, width: 0, visible: false })
   const [switching, setSwitching] = useState(false)
   const [moreOpen, setMoreOpen] = useState(false)
+  const isMobile = useIsMobile(768)
   const isMoreActive = moreLinks.some((item) => item.to === pathname)
 
   useEffect(() => {
+    if (!moreOpen) return
     const handleOutside = (event: MouseEvent) => {
+      if (isMobile) return
       if (wrapperRef.current && !wrapperRef.current.contains(event.target as Node)) {
         setMoreOpen(false)
       }
@@ -101,7 +121,7 @@ function CapsuleNavigation({
       document.removeEventListener('mousedown', handleOutside)
       window.removeEventListener('keydown', handleEscape)
     }
-  }, [])
+  }, [isMobile, moreOpen])
 
   useLayoutEffect(() => {
     const nav = navRef.current
@@ -168,97 +188,96 @@ function CapsuleNavigation({
         </button>
       </nav>
 
-      {moreOpen && (
-        <>
-          <div className="dropdown-menu more-menu desktop-more-menu" role="menu" aria-label="More pages">
-            {moreLinks.filter((item) => !item.mobileOnly).map((item) => (
-              <NavLink
-                key={item.to}
-                to={item.to}
-                role="menuitem"
-                onClick={() => {
-                  setMoreOpen(false)
-                  if (pathname === item.to) onActiveClick()
-                }}
-                className={({ isActive }) => `dropdown-item${isActive ? ' active' : ''}`}
-              >
+      {moreOpen && !isMobile && (
+        <div className="dropdown-menu more-menu desktop-more-menu" role="menu" aria-label="More pages">
+          {moreLinks.filter((item) => !item.mobileOnly).map((item) => (
+            <NavLink
+              key={item.to}
+              to={item.to}
+              role="menuitem"
+              onClick={() => {
+                setMoreOpen(false)
+                if (pathname === item.to) onActiveClick()
+              }}
+              className={({ isActive }) => `dropdown-item more-dropdown-item${isActive ? ' active' : ''}`}
+            >
+              <span className="more-item-label">
                 <Icon name={item.icon} size={17} />
                 <span>{item.label}</span>
-              </NavLink>
-            ))}
-          </div>
+              </span>
+              <Icon name="arrow-right" size={14} className="more-item-arrow" />
+            </NavLink>
+          ))}
+        </div>
+      )}
 
-          {typeof document !== 'undefined' && createPortal(
-            <div
-              className="bottom-sheet-backdrop mobile-more-backdrop"
-              role="presentation"
-              onClick={() => setMoreOpen(false)}
-            >
-              <div
-                className="bottom-sheet mobile-more-sheet"
-                role="dialog"
-                aria-modal="true"
-                aria-label="More pages"
-                onClick={(event) => event.stopPropagation()}
-                onTouchStart={(event) => { sheetTouchStartY.current = event.touches[0]?.clientY ?? null }}
-                onTouchEnd={(event) => {
-                  const startY = sheetTouchStartY.current
-                  const endY = event.changedTouches[0]?.clientY ?? null
-                  sheetTouchStartY.current = null
-                  if (startY !== null && endY !== null && endY - startY > 55) {
-                    setMoreOpen(false)
-                  }
-                }}
+      {moreOpen && isMobile && typeof document !== 'undefined' && createPortal(
+        <div
+          className="bottom-sheet-backdrop mobile-more-backdrop"
+          role="presentation"
+          onClick={() => setMoreOpen(false)}
+        >
+          <div
+            className="bottom-sheet mobile-more-sheet"
+            role="dialog"
+            aria-modal="true"
+            aria-label="More pages"
+            onClick={(event) => event.stopPropagation()}
+            onTouchStart={(event) => { sheetTouchStartY.current = event.touches[0]?.clientY ?? null }}
+            onTouchEnd={(event) => {
+              const startY = sheetTouchStartY.current
+              const endY = event.changedTouches[0]?.clientY ?? null
+              sheetTouchStartY.current = null
+              if (startY !== null && endY !== null && endY - startY > 55) {
+                setMoreOpen(false)
+              }
+            }}
+          >
+            <div className="bottom-sheet-handle" aria-hidden="true" />
+            <div className="bottom-sheet-header">
+              <h2>More</h2>
+              <button
+                type="button"
+                className="bottom-sheet-close"
+                aria-label="Close more menu"
+                onClick={() => setMoreOpen(false)}
               >
-                <div className="bottom-sheet-handle" aria-hidden="true" />
-                <div className="bottom-sheet-header">
-                  <h2>More</h2>
-                  <button
-                    type="button"
-                    className="bottom-sheet-close"
-                    aria-label="Close more menu"
-                    onClick={() => setMoreOpen(false)}
-                  >
-                    <Icon name="close" size={18} />
-                  </button>
-                </div>
-                <div className="bottom-sheet-options">
-                  {moreLinks.map((item) => (
-                    <NavLink
-                      key={item.to}
-                      to={item.to}
-                      onClick={() => {
-                        setMoreOpen(false)
-                        if (pathname === item.to) onActiveClick()
-                      }}
-                      className={({ isActive }) => `bottom-sheet-option${isActive ? ' selected' : ''}`}
-                    >
-                      <span className="bottom-sheet-option-label">
-                        <Icon name={item.icon} size={18} />
-                        <span>{item.label}</span>
-                      </span>
-                      <Icon name="arrow-right" size={16} />
-                    </NavLink>
-                  ))}
-                  <button
-                    type="button"
-                    className="bottom-sheet-option"
-                    onClick={() => {
-                      toggleTheme()
-                      setMoreOpen(false)
-                    }}
-                  >
-                    <span className="bottom-sheet-option-label">
-                      <Icon name={theme === 'dark' ? 'sun' : 'moon'} size={18} />
-                      <span>Switch to {theme === 'dark' ? 'Light' : 'Dark'} theme</span>
-                    </span>
-                  </button>
-                </div>
-              </div>
-            </div>,
-            document.body,
-          )}
-        </>
+                <Icon name="close" size={18} />
+              </button>
+            </div>
+            <div className="bottom-sheet-options">
+              {moreLinks.map((item) => (
+                <NavLink
+                  key={item.to}
+                  to={item.to}
+                  onClick={() => {
+                    setMoreOpen(false)
+                    if (pathname === item.to) onActiveClick()
+                  }}
+                  className={({ isActive }) => `bottom-sheet-option${isActive ? ' selected' : ''}`}
+                >
+                  <span className="bottom-sheet-option-label">
+                    <Icon name={item.icon} size={18} />
+                    <span>{item.label}</span>
+                  </span>
+                  <Icon name="arrow-right" size={16} />
+                </NavLink>
+              ))}
+              <button
+                type="button"
+                className="bottom-sheet-option"
+                onClick={toggleTheme}
+              >
+                <span className="bottom-sheet-option-label">
+                  <Icon name={theme === 'dark' ? 'sun' : 'moon'} size={18} />
+                  <span>Switch to {theme === 'dark' ? 'Light' : 'Dark'} theme</span>
+                </span>
+                <Icon name="arrow-right" size={16} />
+              </button>
+            </div>
+          </div>
+        </div>,
+        document.body,
       )}
     </div>
   )
