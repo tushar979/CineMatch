@@ -3,6 +3,7 @@ import { useParams } from 'react-router-dom'
 import { useAppData } from '../api-context'
 import MovieGrid from '../components/MovieGrid'
 import { PageSkeleton } from '../components/Skeletons'
+import { usePageMeta } from '../hooks/usePageMeta'
 import type { MovieItem } from '../types'
 
 const GENRE_TITLES: Record<string, string> = {
@@ -28,6 +29,12 @@ export default function GenrePage() {
   const [minImdb, setMinImdb] = useState('')
 
   const title = GENRE_TITLES[slug] || `${slug.charAt(0).toUpperCase()}${slug.slice(1)} Movies`
+
+  usePageMeta({
+    title: `${title} — Leep`,
+    description: `Browse top ${title.toLowerCase()} across Bollywood, Hollywood, and world cinema on Leep.`,
+    canonicalPath: `/genre/${slug}`,
+  })
 
   useEffect(() => {
     let active = true

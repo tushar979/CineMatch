@@ -7,10 +7,11 @@ function MoviePoster({ movie }: { movie: Movie }) {
   const [loadedPoster, setLoadedPoster] = useState('')
   const [failedPoster, setFailedPoster] = useState('')
   const poster = movie.poster || ''
+  const posterAlt = movie.year ? `Poster for ${movie.title} (${movie.year})` : `Poster for ${movie.title}`
 
   if (!poster || failedPoster === poster) {
     return (
-      <div className="poster-frame poster-failed" role="img" aria-label={`${movie.title} poster unavailable`}>
+      <div className="poster-frame poster-failed" role="img" aria-label={`${posterAlt} unavailable`}>
         <Icon name="image-off" size={20} />
         <span>Poster unavailable</span>
       </div>
@@ -22,7 +23,7 @@ function MoviePoster({ movie }: { movie: Movie }) {
       <img
         className="movie-poster"
         src={poster}
-        alt={movie.title}
+        alt={posterAlt}
         loading="lazy"
         decoding="async"
         width="342"

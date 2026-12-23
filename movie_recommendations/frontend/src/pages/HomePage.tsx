@@ -18,6 +18,7 @@ import {
 } from '../cache/leepDb'
 import BrandMark from '../components/BrandMark'
 import Icon from '../components/Icon'
+import { usePageMeta } from '../hooks/usePageMeta'
 import MovieGrid from '../components/MovieGrid'
 import { SectionSkeleton } from '../components/Skeletons'
 import type { Movie, MovieItem } from '../types'
@@ -451,6 +452,12 @@ function ForYouHomeSection({
 }
 
 export default function HomePage() {
+  usePageMeta({
+    title: 'Leep — Movie Recommendations by Actor, Plot & Mood',
+    description:
+      'Discover your next movie to watch on Leep. Browse trending Bollywood and world cinema, or find films by actor, plot description, and mood.',
+    canonicalPath: '/',
+  })
   const { request, openMovie, session, industry, profile, library } = useAppData()
   const [query, setQuery] = useState('')
   const [results, setResults] = useState<Movie[]>([])

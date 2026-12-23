@@ -59,7 +59,14 @@ export default function MovieDetailsDialog({ movie, onClose, onOpen }: {
             </div>
           )}
           <div className="dialog-movie">
-            {movie.poster && <img className="dialog-poster" src={movie.poster} alt={movie.title} />}
+            {movie.poster && (
+              <img
+                className="dialog-poster"
+                src={movie.poster}
+                alt={movie.year ? `Poster for ${movie.title} (${movie.year})` : `Poster for ${movie.title}`}
+                decoding="async"
+              />
+            )}
             <div>
               <p className="eyebrow">MOVIE DETAILS</p>
               <h2 id="movie-dialog-title">{movie.title}</h2>
@@ -148,7 +155,14 @@ export default function MovieDetailsDialog({ movie, onClose, onOpen }: {
               <div className="similar-list">
                 {details.similar.map((item) => (
                   <button type="button" key={item.id} onClick={() => onOpen(item)}>
-                    {item.poster && <img src={item.poster} alt={item.title} loading="lazy" />}
+                    {item.poster && (
+                      <img
+                        src={item.poster}
+                        alt={item.year ? `Poster for ${item.title} (${item.year})` : `Poster for ${item.title}`}
+                        loading="lazy"
+                        decoding="async"
+                      />
+                    )}
                     <span>{item.title}</span>
                   </button>
                 ))}

@@ -4,6 +4,7 @@ import { useAppData } from '../api-context'
 import BrandMark from '../components/BrandMark'
 import Icon from '../components/Icon'
 import LeepWrappedModal, { type WrappedData } from '../components/LeepWrappedModal'
+import { usePageMeta } from '../hooks/usePageMeta'
 import { INDUSTRY_OPTIONS } from '../industries'
 import { getInitials, sanitizeAvatarUrl } from '../supabase'
 import type { Library, UserProfile } from '../types'
@@ -248,6 +249,11 @@ export default function AccountPage() {
   const [prefError, setPrefError] = useState('')
 
   const name = profile?.profile?.full_name || profile?.name || profile?.email || 'Leep member'
+  usePageMeta({
+    title: 'Your Profile — Leep',
+    description: 'Manage your Leep movie library, liked films, watchlist, and Leep Wrapped summary.',
+    canonicalPath: '/account',
+  })
   const username = profile?.profile?.username
   const avatarUrl = !avatarFailed ? sanitizeAvatarUrl(profile?.avatar_url || profile?.profile?.avatar_url) : null
   const initials = getInitials(name, profile?.email)
@@ -479,7 +485,15 @@ export default function AccountPage() {
                 >
                   <div className="poster-frame is-loaded">
                     {movie.poster ? (
-                      <img className="movie-poster" src={movie.poster} alt={movie.title} loading="lazy" width="342" height="513" />
+                      <img
+                        className="movie-poster"
+                        src={movie.poster}
+                        alt={movie.year ? `Poster for ${movie.title} (${movie.year})` : `Poster for ${movie.title}`}
+                        loading="lazy"
+                        decoding="async"
+                        width="342"
+                        height="513"
+                      />
                     ) : (
                       <div className="poster-frame poster-failed"><span>Poster unavailable</span></div>
                     )}

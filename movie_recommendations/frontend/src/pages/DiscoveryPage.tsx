@@ -4,6 +4,7 @@ import { useAppData } from '../api-context'
 import { readGenreCache } from '../cache/leepDb'
 import MovieGrid from '../components/MovieGrid'
 import { PageSkeleton } from '../components/Skeletons'
+import { usePageMeta } from '../hooks/usePageMeta'
 import type { Movie, MovieFilterMetadata, MovieItem } from '../types'
 
 const genreOptions = [
@@ -171,13 +172,48 @@ function matchesGenre(movieGenres: string[] | undefined, selected: string[]) {
 }
 
 const pages = {
-  trending: { title: 'Trending', subtitle: 'Discover the films people are watching and talking about.' },
-  'for-you': { title: 'For You', subtitle: 'Recommendations shaped around the films you like.' },
-  family: { title: 'Family Movies', subtitle: 'Popular family-friendly films across your favourite industries.' },
-  'by-actor': { title: 'By Actor', subtitle: 'Find films through the performers you enjoy.' },
-  'by-description': { title: 'By Description', subtitle: 'Describe a plot, genre or mood to find a matching film.' },
-  upcoming: { title: 'Upcoming', subtitle: 'Keep track of films expected to arrive soon.' },
-  'liked-movies': { title: 'Liked Movies', subtitle: 'Your personal collection of saved films.' },
+  trending: {
+    title: 'Trending',
+    subtitle: 'Discover the Bollywood and world cinema films people are watching and talking about.',
+    metaTitle: 'Trending Movies — Leep',
+    metaDescription: 'Browse trending Bollywood, Hollywood, and world cinema movies on Leep with verified ratings and filters.',
+  },
+  'for-you': {
+    title: 'For You',
+    subtitle: 'Personalized movie recommendations shaped around the films and industries you like.',
+    metaTitle: 'Personalized Movie Picks — Leep',
+    metaDescription: 'Get personalized Bollywood and world cinema movie recommendations tailored to your taste on Leep.',
+  },
+  family: {
+    title: 'Family Movies',
+    subtitle: 'Popular family-friendly films across your favourite industries.',
+    metaTitle: 'Family Movies — Leep',
+    metaDescription: 'Explore popular family-friendly movies across Bollywood, Hollywood, and world cinema on Leep.',
+  },
+  'by-actor': {
+    title: 'By Actor',
+    subtitle: 'Find films by searching your favourite actors across Bollywood, Hollywood, and world cinema.',
+    metaTitle: 'Find Movies by Actor — Leep',
+    metaDescription: 'Search actors and explore their complete filmography across Bollywood and world cinema on Leep.',
+  },
+  'by-description': {
+    title: 'By Description',
+    subtitle: 'Describe a plot, scene, genre, or mood to find a matching movie.',
+    metaTitle: 'Find a Movie by Plot Description — Leep',
+    metaDescription: 'Find movies by plot description, scene, or mood on Leep across Bollywood and world cinema.',
+  },
+  upcoming: {
+    title: 'Upcoming',
+    subtitle: 'Keep track of upcoming Bollywood and world cinema films expected to arrive soon.',
+    metaTitle: 'Upcoming Movies — Leep',
+    metaDescription: 'Discover upcoming movie releases across Bollywood, Hollywood, and world cinema on Leep.',
+  },
+  'liked-movies': {
+    title: 'Liked Movies',
+    subtitle: 'Your personal collection of saved films.',
+    metaTitle: 'Liked Movies — Leep',
+    metaDescription: 'View and filter your saved liked movies on Leep.',
+  },
 } as const
 
 function ActorPortrait({ name, image }: { name: string; image?: string }) {
@@ -210,6 +246,11 @@ function ActorPortrait({ name, image }: { name: string; image?: string }) {
 type DiscoveryPageId = keyof typeof pages
 
 export default function DiscoveryPage({ page }: { page: DiscoveryPageId }) {
+  usePageMeta({
+    title: pages[page].metaTitle,
+    description: pages[page].metaDescription,
+    canonicalPath: `/${page}`,
+  })
   const { request, profile, industry, library, openMovie, forYouStale, clearForYouStale } = useAppData()
   const [items, setItems] = useState<MovieItem[]>([])
   const [series, setSeries] = useState<MovieItem[]>([])

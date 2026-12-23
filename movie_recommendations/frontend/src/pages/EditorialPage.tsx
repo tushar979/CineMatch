@@ -2,26 +2,35 @@ import { useEffect, useMemo, useState } from 'react'
 import { useAppData } from '../api-context'
 import MovieGrid from '../components/MovieGrid'
 import { PageSkeleton } from '../components/Skeletons'
+import { usePageMeta } from '../hooks/usePageMeta'
 import type { MovieItem } from '../types'
 
 const content = {
   'editors-choice': {
     title: "Editor's Choice",
-    subtitle: 'Films chosen by hand by the Leep editor.',
+    subtitle: 'Hand-picked Bollywood and world cinema recommendations chosen by the Leep editor.',
+    metaTitle: "Editor's Choice Movies — Leep",
   },
   'hidden-gems': {
     title: 'Hidden Gems',
     subtitle: 'Well-loved films that fewer people have found, using verified TMDB and IMDb figures.',
+    metaTitle: 'Hidden Gem Movies — Leep',
   },
   collection: {
     title: 'The Cinematic Vault Collections',
-    subtitle: 'Explore hand-curated collections from around the world.',
+    subtitle: 'Explore hand-curated film collections from Bollywood and around the world.',
+    metaTitle: 'The Cinematic Vault Collections — Leep',
   },
 } as const
 
 type EditorialSection = keyof typeof content
 
 export default function EditorialPage({ section }: { section: EditorialSection }) {
+  usePageMeta({
+    title: content[section].metaTitle,
+    description: content[section].subtitle,
+    canonicalPath: `/${section}`,
+  })
   const { request, industry, openMovie } = useAppData()
   const [collection, setCollection] = useState('World Cinema')
   const [items, setItems] = useState<MovieItem[]>([])
