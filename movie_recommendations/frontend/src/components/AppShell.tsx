@@ -15,16 +15,18 @@ const capsuleLinks: { to: string; label: string; icon: IconName; end?: boolean; 
   { to: '/', label: 'Home', icon: 'home', end: true },
   { to: '/trending', label: 'Trending', icon: 'flame' },
   { to: '/for-you', label: 'For You', icon: 'sparkles' },
+  { to: '/upcoming', label: 'Upcoming', icon: 'calendar', desktopOnly: true },
+  { to: '/hidden-gems', label: 'Hidden Gems', icon: 'gem', desktopOnly: true },
   { to: '/by-actor', label: 'By Actor', icon: 'user' },
   { to: '/by-description', label: 'By Description', icon: 'search', desktopOnly: true },
 ]
 
 const moreLinks: { to: string; label: string; icon: IconName; mobileOnly?: boolean }[] = [
   { to: '/by-description', label: 'By Description', icon: 'search', mobileOnly: true },
-  { to: '/upcoming', label: 'Upcoming', icon: 'calendar' },
+  { to: '/upcoming', label: 'Upcoming', icon: 'calendar', mobileOnly: true },
+  { to: '/hidden-gems', label: 'Hidden Gems', icon: 'gem', mobileOnly: true },
   { to: '/liked-movies', label: 'Liked Movies', icon: 'heart' },
   { to: '/editors-choice', label: "Editor's Choice", icon: 'star' },
-  { to: '/hidden-gems', label: 'Hidden Gems', icon: 'gem' },
   { to: '/collection', label: 'Cinematic Vault', icon: 'archive' },
 ]
 

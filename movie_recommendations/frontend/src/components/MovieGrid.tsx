@@ -75,8 +75,29 @@ export default function MovieGrid({
         const isProvisional = Boolean(movie.score?.provisional)
         return (
           <article className="movie-card" key={movie.id}>
-            <button className="movie-poster-button" type="button" onClick={() => onOpen(movie)} aria-label={`Open ${movie.title} details`}>
+            <button
+              className="movie-card-trigger"
+              type="button"
+              onClick={() => onOpen(movie)}
+              aria-label={`Open ${movie.title} details`}
+            >
               <MoviePoster movie={movie} />
+              <div className="movie-card-copy">
+                <span className="movie-title-text">{movie.title}</span>
+                <p className="movie-meta">
+                  {meta}
+                  {!upcoming && (
+                    imdbRating != null
+                      ? <> · <strong>IMDb {Number(imdbRating).toFixed(1)}/10</strong></>
+                      : <> · <span className="rating-na">Rating N/A</span></>
+                  )}
+                  {!upcoming && leepScore != null && (
+                    <> · <span className="leep-card-badge">LEEP {Math.round(leepScore)}{isProvisional ? ' (Provisional)' : ''}</span></>
+                  )}
+                </p>
+                {reason && <p className="movie-reason">{reason}</p>}
+                {upcoming && movie.story && <p className="movie-meta">{movie.story.length > 110 ? `${movie.story.slice(0, 107).trimEnd()}…` : movie.story}</p>}
+              </div>
             </button>
             <div className="movie-card-poster-actions">
               <button
@@ -100,26 +121,16 @@ export default function MovieGrid({
                 aria-pressed={liked}
               ><Icon name="heart" size={18} filled={liked} /></button>
             </div>
-            <div className="movie-card-copy">
-              <button className="movie-title-button" type="button" onClick={() => onOpen(movie)}>{movie.title}</button>
-              <p className="movie-meta">
-                {meta}
-                {!upcoming && imdbRating != null && <> · <strong>IMDb {Number(imdbRating).toFixed(1)}/10</strong></>}
-                {!upcoming && leepScore != null && (
-                  <> · <span className="leep-card-badge">LEEP {Math.round(leepScore)}{isProvisional ? ' (Provisional)' : ''}</span></>
-                )}
-              </p>
-              {reason && <p className="movie-reason">{reason}</p>}
-              {upcoming && movie.story && <p className="movie-meta">{movie.story.length > 110 ? `${movie.story.slice(0, 107).trimEnd()}…` : movie.story}</p>}
-              {upcoming && (
+            {upcoming && (
+              <div className="movie-card-upcoming-action">
                 <button
                   type="button"
                   className={`reminder-button${wishlisted ? ' is-saved' : ''}`}
                   onClick={() => toggleLibrary('reminders', movie)}
                   aria-pressed={wishlisted}
                 >{wishlisted && <Icon name="check" size={18} />} {wishlisted ? 'In wishlist' : 'Add to wishlist'}</button>
-              )}
-            </div>
+              </div>
+            )}
           </article>
         )
       })}

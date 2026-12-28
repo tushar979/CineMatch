@@ -101,7 +101,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 10px 14px;
-  padding: 10px clamp(14px, 3vw, 40px);
+  padding: 10px max(clamp(14px, 3vw, 40px), calc((100% - 1440px) / 2));
   border-bottom: 1px solid color-mix(in srgb, var(--border) 68%, transparent);
 }
 
@@ -119,7 +119,7 @@
 .topbar-controls {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 12px;
   flex-shrink: 0;
 }
 
@@ -935,10 +935,13 @@
 
 .discovery-filters {
   margin: 4px 0 22px;
-  padding: 16px;
-  border: 1px solid var(--lp-border);
-  border-radius: var(--radius-md);
-  background: color-mix(in srgb, var(--lp-card) 92%, transparent);
+  padding: 14px 0;
+  border-top: 1px solid var(--lp-border);
+  border-bottom: 1px solid var(--lp-border);
+  border-left: 0;
+  border-right: 0;
+  border-radius: 0;
+  background: transparent;
 }
 
 .genre-filter h2 {
@@ -951,18 +954,19 @@
 .genre-chips {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 10px 12px;
 }
 
 .filter-chip {
-  min-height: 34px;
-  padding: 0 10px;
-  border: 1px solid var(--lp-border);
+  min-height: 36px;
+  padding: 0 14px;
+  border: 1px solid color-mix(in srgb, var(--lp-text) 20%, transparent);
   border-radius: var(--radius-pill);
-  background: var(--lp-bg);
+  background: var(--lp-soft);
   color: var(--lp-text);
   cursor: pointer;
-  font-size: 12px;
+  font-size: var(--font-size-xs);
+  font-weight: 600;
   white-space: nowrap;
   transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease, transform 150ms ease;
 }
@@ -982,7 +986,7 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 12px 16px;
   margin-top: 14px;
   padding-top: 12px;
@@ -1375,7 +1379,23 @@
   gap: 10px;
 }
 
-.industry-picker select { max-width: 190px; }
+.industry-picker select {
+  max-width: 190px;
+  min-height: 36px;
+  padding: 0 14px;
+  border: 1px solid var(--lp-border);
+  border-radius: var(--radius-pill);
+  background: var(--lp-bg);
+  color: var(--lp-text);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.industry-picker select:hover {
+  border-color: var(--accent);
+}
 .movie-grid {
   display: grid;
   grid-template-columns: repeat(6, minmax(0, 1fr));
@@ -1499,18 +1519,52 @@
   flex: 1 0 auto;
   padding: var(--space-3);
 }
+.movie-card-trigger {
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.movie-card-upcoming-action {
+  padding: 0 var(--space-3) var(--space-3);
+}
+
+.movie-title-text,
 .movie-title-button {
   display: -webkit-box;
   min-height: calc(1.35em * 2);
   overflow: hidden;
+  color: var(--lp-text);
   font-weight: 700;
   line-height: 1.35;
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--lp-link) 78%, transparent);
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 3px;
   text-overflow: ellipsis;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
   line-clamp: 2;
 }
-.movie-title-button:hover { color: var(--lp-link); }
+.movie-card-trigger:hover .movie-title-text,
+.movie-card-trigger:focus-visible .movie-title-text,
+.movie-title-button:hover,
+.movie-title-button:focus-visible {
+  color: var(--lp-link);
+  text-decoration-color: currentColor;
+}
+.rating-na {
+  color: var(--lp-muted);
+  font-weight: 400;
+}
 .movie-meta,
 .movie-reason,
 .muted-copy {
@@ -3857,4 +3911,35 @@ h3 {
 .search-scope-note {
   margin: 8px 0 0;
   font-size: 12px;
+}
+
+/* Shared button system consolidation (<= 5 distinct computed button styles) */
+.theme-toggle,
+.filter-chip,
+.sort-direction-toggle,
+.filters-disclosure-summary,
+.clear-filters-button,
+.show-more-button,
+.secondary-button,
+.mobile-filter-pill {
+  min-height: 36px;
+  padding: 0 14px;
+  border: 1px solid color-mix(in srgb, var(--lp-text) 20%, transparent);
+  border-radius: var(--radius-pill);
+  background: var(--lp-soft);
+  color: var(--lp-text);
+  font-size: var(--font-size-xs);
+  font-weight: 600;
+}
+
+.icon-button,
+.movie-like,
+.movie-watched {
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 1px solid color-mix(in srgb, var(--lp-text) 20%, transparent);
+  border-radius: var(--radius-round);
+  background: var(--lp-card);
+  color: var(--lp-text);
 }

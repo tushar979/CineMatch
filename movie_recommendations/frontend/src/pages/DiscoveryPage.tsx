@@ -1002,10 +1002,10 @@ export default function DiscoveryPage({ page }: { page: DiscoveryPageId }) {
                     </label>
                   )}
                   <label>Minimum IMDb rating
-                    <input type="number" min="0" max="10" step="0.1" value={minimumImdb} onChange={(event) => { resetPagination(); setMinimumImdb(event.target.value) }} placeholder="Any" />
+                    <input type="number" min="0" max="10" step="0.1" value={minimumImdb} onChange={(event) => { resetPagination(); setMinimumImdb(event.target.value) }} placeholder="e.g. 7.5" />
                   </label>
                   <label>Minimum LEEP score
-                    <input type="number" min="0" max="100" step="1" value={minimumLeep} onChange={(event) => { resetPagination(); setMinimumLeep(event.target.value) }} placeholder="Any" />
+                    <input type="number" min="0" max="100" step="1" value={minimumLeep} onChange={(event) => { resetPagination(); setMinimumLeep(event.target.value) }} placeholder="e.g. 80" />
                   </label>
                   <label className="filter-checkbox">
                     <input type="checkbox" checked={hiddenGemsOnly} onChange={(event) => { resetPagination(); setHiddenGemsOnly(event.target.checked) }} />
@@ -1027,6 +1027,17 @@ export default function DiscoveryPage({ page }: { page: DiscoveryPageId }) {
               <div className="genre-filter">
                 <h2>Genres</h2>
                 <div className="genre-chips" role="group" aria-label="Filter by genre">
+                  <button
+                    type="button"
+                    className={`filter-chip${selectedGenres.length === 0 ? ' selected' : ''}`}
+                    aria-pressed={selectedGenres.length === 0}
+                    onClick={() => {
+                      resetPagination(0)
+                      setSelectedGenres([])
+                    }}
+                  >
+                    All
+                  </button>
                   {genreOptions.map((value) => {
                     const selected = selectedGenres.includes(value)
                     return (
