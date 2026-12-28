@@ -722,6 +722,7 @@ export default function DiscoveryPage({ page }: { page: DiscoveryPageId }) {
 
   const [sortSheetOpen, setSortSheetOpen] = useState(false)
   const [filtersSheetOpen, setFiltersSheetOpen] = useState(false)
+  const [moreFiltersOpen, setMoreFiltersOpen] = useState(false)
   const mobileGenreRowRef = useRef<HTMLDivElement>(null)
   const sheetTouchStartY = useRef<number | null>(null)
 
@@ -1047,19 +1048,28 @@ export default function DiscoveryPage({ page }: { page: DiscoveryPageId }) {
                 </div>
               </div>
             )}
-          {showSortControl && (
-            <SortSelector
-              value={effectiveSortBy}
-              onChange={(nextSort) => { resetPagination(); setSortBy(nextSort) }}
-              reviewCountsAvailable={reviewCountsAvailable}
-            />
-          )}
-          <details className="filters-disclosure">
-            <summary className="filters-disclosure-summary">
+          <div className="filter-toolbar">
+            {showSortControl && (
+              <SortSelector
+                value={effectiveSortBy}
+                onChange={(nextSort) => { resetPagination(); setSortBy(nextSort) }}
+                reviewCountsAvailable={reviewCountsAvailable}
+              />
+            )}
+            <button
+              type="button"
+              className="filters-disclosure-summary"
+              aria-expanded={moreFiltersOpen}
+              aria-controls="advanced-filters-panel"
+              onClick={() => setMoreFiltersOpen((open) => !open)}
+            >
               <span>More filters</span>
               {advancedFilterCount > 0 && <span className="mobile-filter-badge">{advancedFilterCount}</span>}
-            </summary>
-            <div className="advanced-filters">
+              <span className="filters-disclosure-chevron" aria-hidden="true">▾</span>
+            </button>
+          </div>
+          {moreFiltersOpen && (
+            <div id="advanced-filters-panel" className="advanced-filters">
               <label>Release era
                 <select value={releaseEra} onChange={(event) => { resetPagination(); setReleaseEra(event.target.value) }}>
                   <option value="all">Any release date</option>
@@ -1096,14 +1106,34 @@ export default function DiscoveryPage({ page }: { page: DiscoveryPageId }) {
                   </select>
                 </label>
               )}
-              <label>Minimum IMDb rating
-                <input type="number" min="0" max="10" step="0.1" value={minimumImdb} onChange={(event) => { resetPagination(); setMinimumImdb(event.target.value) }} placeholder="Any" />
+              <label htmlFor="min-imdb-filter">
+                <span>Minimum IMDb rating</span>
+                <input
+                  id="min-imdb-filter"
+                  type="number"
+                  min="0"
+                  max="10"
+                  step="0.1"
+                  value={minimumImdb}
+                  onChange={(event) => { resetPagination(); setMinimumImdb(event.target.value) }}
+                  placeholder="e.g. 7.5"
+                />
               </label>
-              <label>Minimum LEEP score
-                <input type="number" min="0" max="100" step="1" value={minimumLeep} onChange={(event) => { resetPagination(); setMinimumLeep(event.target.value) }} placeholder="Any" />
+              <label htmlFor="min-leep-filter">
+                <span>Minimum LEEP score</span>
+                <input
+                  id="min-leep-filter"
+                  type="number"
+                  min="0"
+                  max="100"
+                  step="1"
+                  value={minimumLeep}
+                  onChange={(event) => { resetPagination(); setMinimumLeep(event.target.value) }}
+                  placeholder="e.g. 80"
+                />
               </label>
               <label className="filter-checkbox-field" htmlFor="hidden-gems-filter">
-                <span>Hidden Gems only</span>
+                <span>Curation</span>
                 <span className="filter-checkbox-box">
                   <input
                     id="hidden-gems-filter"
@@ -1111,11 +1141,11 @@ export default function DiscoveryPage({ page }: { page: DiscoveryPageId }) {
                     checked={hiddenGemsOnly}
                     onChange={(event) => { resetPagination(); setHiddenGemsOnly(event.target.checked) }}
                   />
-                  <span>{hiddenGemsOnly ? 'On' : 'Off'}</span>
+                  <span>Hidden Gems only</span>
                 </span>
               </label>
             </div>
-          </details>
+          )}
           {(isFiltering || selectedFilterLabels.length > 0 || (page === 'by-actor' && actorTotalMatching !== null)) && !loading && (
             <div className="selected-filters" aria-live="polite">
               <span>
