@@ -3,7 +3,7 @@ import { useAppData } from '../api-context'
 import Icon from './Icon'
 import type { Movie, MovieItem } from '../types'
 
-function MoviePoster({ movie }: { movie: Movie }) {
+function MoviePoster({ movie, eager = false }: { movie: Movie; eager?: boolean }) {
   const [loadedPoster, setLoadedPoster] = useState('')
   const [failedPoster, setFailedPoster] = useState('')
   const poster = movie.poster || ''
@@ -21,10 +21,11 @@ function MoviePoster({ movie }: { movie: Movie }) {
   return (
     <div className={`poster-frame${loadedPoster === poster ? ' is-loaded' : ''}`}>
       <img
+        key={poster}
         className="movie-poster"
         src={poster}
         alt={posterAlt}
-        loading="lazy"
+        loading={eager ? 'eager' : 'lazy'}
         decoding="async"
         width="342"
         height="513"
@@ -33,6 +34,13 @@ function MoviePoster({ movie }: { movie: Movie }) {
       />
     </div>
   )
+}
+
+function formatMovieTitle(title: string): string {
+  if (title.length >= 10 && /[A-Z]/.test(title) && title === title.toUpperCase()) {
+    return title.toLowerCase().replace(/\b[a-z]/g, (ch) => ch.toUpperCase())
+  }
+  return title
 }
 
 export default function MovieGrid({
@@ -63,7 +71,7 @@ export default function MovieGrid({
   )
   return (
     <div className={`movie-grid${carousel ? ' movie-rail' : ''}`}>
-      {uniqueItems.map(({ movie, reason, rating }) => {
+      {uniqueItems.map(({ movie, reason, rating }, index) => {
         const liked = Boolean(library.liked[movie.id])
         const wishlisted = Boolean(library.reminders[movie.id])
         const imdbRating = rating?.rating ?? movie.imdb_rating ?? movie.gem?.imdb_rating
@@ -81,9 +89,9 @@ export default function MovieGrid({
               onClick={() => onOpen(movie)}
               aria-label={`Open ${movie.title} details`}
             >
-              <MoviePoster movie={movie} />
+              <MoviePoster movie={movie} eager={index < 24} />
               <div className="movie-card-copy">
-                <span className="movie-title-text">{movie.title}</span>
+                <span className="movie-title-text">{formatMovieTitle(movie.title)}</span>
                 <p className="movie-meta">
                   {meta}
                   {!upcoming && (
