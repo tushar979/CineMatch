@@ -58,14 +58,19 @@ export default function MovieGrid({
     return `${movie.status === 'listed' ? 'Listed for' : 'Expected'} ${day}`
   }
   if (!items.length) return <p className="empty-state" role="status">{emptyMessage}</p>
+  const uniqueItems = Array.from(
+    new Map(items.map((item) => [item.movie.id, item])).values(),
+  )
   return (
     <div className={`movie-grid${carousel ? ' movie-rail' : ''}`}>
-      {items.map(({ movie, reason, rating }) => {
+      {uniqueItems.map(({ movie, reason, rating }) => {
         const liked = Boolean(library.liked[movie.id])
         const wishlisted = Boolean(library.reminders[movie.id])
+        const imdbRating = rating?.rating ?? movie.imdb_rating ?? movie.gem?.imdb_rating
+        const primaryGenre = movie.genres?.[0]
         const meta = upcoming
           ? releaseLabel(movie)
-          : movie.year || 'Year unknown'
+          : [movie.year || 'Year unknown', primaryGenre].filter(Boolean).join(' · ')
         const leepScore = movie.score?.final
         const isProvisional = Boolean(movie.score?.provisional)
         return (
@@ -99,7 +104,7 @@ export default function MovieGrid({
               <button className="movie-title-button" type="button" onClick={() => onOpen(movie)}>{movie.title}</button>
               <p className="movie-meta">
                 {meta}
-                {!upcoming && rating?.rating != null && <> · <strong>IMDb {Number(rating.rating).toFixed(1)}/10</strong></>}
+                {!upcoming && imdbRating != null && <> · <strong>IMDb {Number(imdbRating).toFixed(1)}/10</strong></>}
                 {!upcoming && leepScore != null && (
                   <> · <span className="leep-card-badge">LEEP {Math.round(leepScore)}{isProvisional ? ' (Provisional)' : ''}</span></>
                 )}

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { useAppData } from '../api-context'
 import { readGenreCache } from '../cache/leepDb'
@@ -56,6 +56,18 @@ const SORT_LABELS: Record<SortValue, string> = {
   masterpieces: 'Masterpieces',
 }
 
+const SORT_METRICS: Array<
+  | { key: string; label: string; paired: false; value: SortValue }
+  | { key: string; label: string; paired: true; high: SortValue; low: SortValue }
+> = [
+  { key: 'default', label: 'Recommended', paired: false, value: 'default' },
+  { key: 'date', label: 'Release date', paired: true, high: 'newest', low: 'oldest' },
+  { key: 'imdb', label: 'IMDb rating', paired: true, high: 'imdb-high', low: 'imdb-low' },
+  { key: 'leep', label: 'LEEP score', paired: true, high: 'leep-high', low: 'leep-low' },
+  { key: 'reviews', label: 'Reviews', paired: true, high: 'reviews-high', low: 'reviews-low' },
+  { key: 'masterpieces', label: 'Masterpieces (95+)', paired: false, value: 'masterpieces' },
+]
+
 function SortSelector({
   value,
   onChange,
@@ -65,92 +77,45 @@ function SortSelector({
   onChange: (next: SortValue) => void
   reviewCountsAvailable: boolean
 }) {
-  const trackRef = useRef<HTMLDivElement>(null)
-  const prevValueRef = useRef<SortValue>(value)
-  const [indicator, setIndicator] = useState({ x: 0, y: 0, width: 0, height: 0, visible: false })
-  const [switching, setSwitching] = useState(false)
-
-  const options: { value: SortValue; label: string; disabled?: boolean }[] = useMemo(() => [
-    { value: 'default', label: 'Recommended' },
-    { value: 'newest', label: 'Newest' },
-    { value: 'oldest', label: 'Oldest' },
-    { value: 'reviews-high', label: 'Most reviewed', disabled: !reviewCountsAvailable },
-    { value: 'reviews-low', label: 'Least reviewed', disabled: !reviewCountsAvailable },
-    { value: 'imdb-high', label: 'Highest IMDb' },
-    { value: 'imdb-low', label: 'Lowest IMDb' },
-    { value: 'leep-high', label: 'Highest LEEP' },
-    { value: 'leep-low', label: 'Lowest LEEP' },
-    { value: 'masterpieces', label: 'Masterpieces (95+)' },
-  ], [reviewCountsAvailable])
-
-  useLayoutEffect(() => {
-    const track = trackRef.current
-    if (!track) return
-    const active = track.querySelector<HTMLButtonElement>('[aria-checked="true"]')
-    if (!active) {
-      setIndicator((current) => ({ ...current, visible: false }))
-      return
-    }
-    const measure = () => {
-      setIndicator({
-        x: active.offsetLeft,
-        y: active.offsetTop,
-        width: active.offsetWidth,
-        height: active.offsetHeight,
-        visible: true,
-      })
-    }
-    measure()
-    const changed = prevValueRef.current !== value
-    prevValueRef.current = value
-    let timer: number | undefined
-    if (changed) {
-      setSwitching(true)
-      timer = window.setTimeout(() => setSwitching(false), 440)
-    }
-    const observer = new ResizeObserver(measure)
-    observer.observe(track)
-    return () => {
-      observer.disconnect()
-      if (timer !== undefined) window.clearTimeout(timer)
-    }
-  }, [value, options])
+  const activeMetric = SORT_METRICS.find((metric) => (
+    metric.paired ? metric.high === value || metric.low === value : metric.value === value
+  )) || SORT_METRICS[0]
+  const isDescending = activeMetric.paired ? value === activeMetric.high : true
 
   return (
     <div className="sort-selector-group">
-      <span className="sort-selector-label" id="sort-by-label">Sort by</span>
-      <div
-        className={`sort-selector${switching ? ' is-switching' : ''}`}
-        role="radiogroup"
-        aria-labelledby="sort-by-label"
-        ref={trackRef}
-      >
-        <span
-          className="sort-capsule-indicator"
-          aria-hidden="true"
-          style={{
-            transform: `translate3d(${indicator.x}px, ${indicator.y}px, 0)`,
-            width: `${indicator.width}px`,
-            height: `${indicator.height}px`,
-            opacity: indicator.visible ? 1 : 0,
+      <label className="sort-selector-label" htmlFor="sort-by-select">Sort by</label>
+      <div className="sort-controls">
+        <select
+          id="sort-by-select"
+          value={activeMetric.key}
+          onChange={(event) => {
+            const nextMetric = SORT_METRICS.find((metric) => metric.key === event.target.value)
+            if (!nextMetric) return
+            onChange(nextMetric.paired ? nextMetric.high : nextMetric.value)
           }}
-        />
-        {options.map((option) => {
-          const checked = value === option.value
-          return (
-            <button
-              key={option.value}
-              type="button"
-              role="radio"
-              aria-checked={checked}
-              disabled={option.disabled}
-              className={`sort-option${checked ? ' active' : ''}`}
-              onClick={() => onChange(option.value)}
+        >
+          {SORT_METRICS.map((metric) => (
+            <option
+              key={metric.key}
+              value={metric.key}
+              disabled={metric.key === 'reviews' && !reviewCountsAvailable}
             >
-              {option.label}
-            </button>
-          )
-        })}
+              {metric.label}
+            </option>
+          ))}
+        </select>
+        {activeMetric.paired && (
+          <button
+            type="button"
+            className="sort-direction-toggle"
+            aria-label={`Sort direction: ${isDescending ? 'Highest first' : 'Lowest first'}`}
+            aria-pressed={isDescending}
+            onClick={() => onChange(isDescending ? activeMetric.low : activeMetric.high)}
+          >
+            {isDescending ? '↓ High → Low' : '↑ Low → High'}
+          </button>
+        )}
       </div>
     </div>
   )
@@ -1089,54 +1054,68 @@ export default function DiscoveryPage({ page }: { page: DiscoveryPageId }) {
               reviewCountsAvailable={reviewCountsAvailable}
             />
           )}
-          <div className="advanced-filters">
-            <label>Release era
-              <select value={releaseEra} onChange={(event) => { resetPagination(); setReleaseEra(event.target.value) }}>
-                <option value="all">Any release date</option>
-                <option value="recent">Recent movies (last 5 years)</option>
-                <option value="2010s">2010s (2010–2019)</option>
-                <option value="classic">Classic movies (25+ years)</option>
-              </select>
-            </label>
-            {page === 'upcoming' && (
-              <label>Release month
-                <select value={releaseMonth} onChange={(event) => { resetPagination(); setReleaseMonth(event.target.value) }}>
-                  <option>All months</option>{upcomingMonths.map((value) => <option key={value}>{value}</option>)}
+          <details className="filters-disclosure">
+            <summary className="filters-disclosure-summary">
+              <span>More filters</span>
+              {advancedFilterCount > 0 && <span className="mobile-filter-badge">{advancedFilterCount}</span>}
+            </summary>
+            <div className="advanced-filters">
+              <label>Release era
+                <select value={releaseEra} onChange={(event) => { resetPagination(); setReleaseEra(event.target.value) }}>
+                  <option value="all">Any release date</option>
+                  <option value="recent">Recent movies (last 5 years)</option>
+                  <option value="2010s">2010s (2010–2019)</option>
+                  <option value="classic">Classic movies (25+ years)</option>
                 </select>
               </label>
-            )}
-            {countries.length > 0 && (
-              <label>Country
-                <select value={country} onChange={(event) => { resetPagination(); setCountry(event.target.value) }}>
-                  <option value="">All countries</option>{countries.map((value) => <option key={value}>{value}</option>)}
-                </select>
+              {page === 'upcoming' && (
+                <label>Release month
+                  <select value={releaseMonth} onChange={(event) => { resetPagination(); setReleaseMonth(event.target.value) }}>
+                    <option>All months</option>{upcomingMonths.map((value) => <option key={value}>{value}</option>)}
+                  </select>
+                </label>
+              )}
+              {countries.length > 0 && (
+                <label>Country
+                  <select value={country} onChange={(event) => { resetPagination(); setCountry(event.target.value) }}>
+                    <option value="">All countries</option>{countries.map((value) => <option key={value}>{value}</option>)}
+                  </select>
+                </label>
+              )}
+              {languages.length > 0 && (
+                <label>Language
+                  <select value={language} onChange={(event) => { resetPagination(); setLanguage(event.target.value) }}>
+                    <option value="">All languages</option>{languages.map((value) => <option key={value} value={value}>{value.toUpperCase()}</option>)}
+                  </select>
+                </label>
+              )}
+              {years.length > 0 && (
+                <label>Release year
+                  <select value={releaseYear} onChange={(event) => { resetPagination(); setReleaseYear(event.target.value) }}>
+                    <option value="">All years</option>{years.map((value) => <option key={value}>{value}</option>)}
+                  </select>
+                </label>
+              )}
+              <label>Minimum IMDb rating
+                <input type="number" min="0" max="10" step="0.1" value={minimumImdb} onChange={(event) => { resetPagination(); setMinimumImdb(event.target.value) }} placeholder="Any" />
               </label>
-            )}
-            {languages.length > 0 && (
-              <label>Language
-                <select value={language} onChange={(event) => { resetPagination(); setLanguage(event.target.value) }}>
-                  <option value="">All languages</option>{languages.map((value) => <option key={value} value={value}>{value.toUpperCase()}</option>)}
-                </select>
+              <label>Minimum LEEP score
+                <input type="number" min="0" max="100" step="1" value={minimumLeep} onChange={(event) => { resetPagination(); setMinimumLeep(event.target.value) }} placeholder="Any" />
               </label>
-            )}
-            {years.length > 0 && (
-              <label>Release year
-                <select value={releaseYear} onChange={(event) => { resetPagination(); setReleaseYear(event.target.value) }}>
-                  <option value="">All years</option>{years.map((value) => <option key={value}>{value}</option>)}
-                </select>
+              <label className="filter-checkbox-field" htmlFor="hidden-gems-filter">
+                <span>Hidden Gems only</span>
+                <span className="filter-checkbox-box">
+                  <input
+                    id="hidden-gems-filter"
+                    type="checkbox"
+                    checked={hiddenGemsOnly}
+                    onChange={(event) => { resetPagination(); setHiddenGemsOnly(event.target.checked) }}
+                  />
+                  <span>{hiddenGemsOnly ? 'On' : 'Off'}</span>
+                </span>
               </label>
-            )}
-            <label>Minimum IMDb rating
-              <input type="number" min="0" max="10" step="0.1" value={minimumImdb} onChange={(event) => { resetPagination(); setMinimumImdb(event.target.value) }} placeholder="Any" />
-            </label>
-            <label>Minimum LEEP score
-              <input type="number" min="0" max="100" step="1" value={minimumLeep} onChange={(event) => { resetPagination(); setMinimumLeep(event.target.value) }} placeholder="Any" />
-            </label>
-            <label className="filter-checkbox">
-              <input type="checkbox" checked={hiddenGemsOnly} onChange={(event) => { resetPagination(); setHiddenGemsOnly(event.target.checked) }} />
-              Hidden Gems only
-            </label>
-          </div>
+            </div>
+          </details>
           {(isFiltering || selectedFilterLabels.length > 0 || (page === 'by-actor' && actorTotalMatching !== null)) && !loading && (
             <div className="selected-filters" aria-live="polite">
               <span>
