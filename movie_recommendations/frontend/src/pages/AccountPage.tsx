@@ -137,7 +137,7 @@ function ProfileCardFront({
           {editingIndustries ? 'Close industries editor' : 'Edit industries'}
         </button>
         {canChangePassword && (
-          <Link className="profile-text-link" to="/reset-password">Change password</Link>
+          <Link className="secondary-button" to="/reset-password">Change password</Link>
         )}
         <button className="quiet-outline-button" type="button" onClick={onSignOut}>
           Log out

@@ -224,6 +224,13 @@
   color: var(--lp-link);
 }
 
+.top-account.active {
+  border-color: var(--accent);
+  background: var(--lp-selected);
+  color: var(--lp-link);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 40%, transparent);
+}
+
 .page-content {
   width: min(100%, 1440px);
   min-height: calc(100vh - 70px);
@@ -877,9 +884,10 @@
 }
 
 .capsule-nav .nav-link.active {
-  border-color: transparent;
+  border-color: color-mix(in srgb, var(--accent) 38%, transparent);
   background: transparent;
   color: var(--lp-link);
+  font-weight: 700;
 }
 
 .capsule-nav .nav-icon {
@@ -1555,10 +1563,7 @@
   color: var(--lp-text);
   font-weight: 700;
   line-height: 1.35;
-  text-decoration: underline;
-  text-decoration-color: color-mix(in srgb, var(--lp-link) 78%, transparent);
-  text-decoration-thickness: 1.5px;
-  text-underline-offset: 3px;
+  text-decoration: none;
   text-overflow: ellipsis;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
@@ -1569,7 +1574,9 @@
 .movie-title-button:hover,
 .movie-title-button:focus-visible {
   color: var(--lp-link);
-  text-decoration-color: currentColor;
+  text-decoration: underline;
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 3px;
 }
 .rating-na {
   color: var(--lp-muted);
@@ -2378,7 +2385,7 @@
   position: relative;
   z-index: 2;
   padding: 24px;
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-lg);
   border: 1px solid transparent;
   background:
     linear-gradient(145deg, color-mix(in srgb, var(--lp-card) 92%, transparent), color-mix(in srgb, var(--lp-side) 88%, transparent)) padding-box,
@@ -2396,7 +2403,7 @@
   visibility: hidden;
   transform: rotateY(180deg);
   padding: 24px;
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-lg);
   border: 1px solid rgba(226, 185, 76, 0.45);
   background:
     repeating-linear-gradient(
@@ -2496,8 +2503,16 @@
 }
 
 .profile-card-back .quiet-outline-button {
+  background: rgba(248, 250, 252, 0.14);
+  border-color: rgba(248, 250, 252, 0.55);
   color: #f8fafc;
-  border-color: rgba(248, 250, 252, 0.3);
+}
+
+.profile-card-back .quiet-outline-button:hover,
+.profile-card-back .quiet-outline-button:focus-visible {
+  background: rgba(248, 250, 252, 0.24);
+  border-color: #f8fafc;
+  color: #ffffff;
 }
 
 .profile-back-body h2 {
@@ -2527,15 +2542,9 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  min-height: 40px;
-  padding: 0 14px;
-  border: 1px solid color-mix(in srgb, var(--accent) 60%, transparent);
-  border-radius: var(--radius-pill);
+  border-color: color-mix(in srgb, var(--accent) 60%, transparent);
   background: color-mix(in srgb, var(--accent) 14%, transparent);
   color: var(--lp-link);
-  font-size: 13px;
-  font-weight: 700;
-  cursor: pointer;
 }
 
 .profile-wrapped-flip-btn:hover {
@@ -2708,29 +2717,8 @@
   border-top: 1px solid color-mix(in srgb, var(--lp-border) 75%, transparent);
 }
 
-.profile-text-link {
-  color: var(--lp-link);
-  font-size: 14px;
-  font-weight: 600;
-  text-decoration: none;
-  padding: 8px 4px;
-}
-
-.profile-text-link:hover {
-  text-decoration: underline;
-}
-
 .quiet-outline-button {
   margin-left: auto;
-  min-height: 40px;
-  padding: 8px 16px;
-  border: 1px solid var(--lp-border);
-  border-radius: var(--radius-pill);
-  background: transparent;
-  color: var(--lp-muted);
-  font-size: 13px;
-  font-weight: 600;
-  cursor: pointer;
 }
 
 .quiet-outline-button:hover {
@@ -3109,15 +3097,7 @@ h3 {
 }
 
 .profile-tab {
-  min-height: 44px;
-  padding: 8px 16px;
-  border: 1px solid var(--lp-border);
-  border-radius: var(--radius-pill);
-  background: var(--lp-card);
-  color: var(--lp-text);
-  font-size: 13px;
-  font-weight: 600;
-  cursor: pointer;
+  margin-top: 0;
 }
 
 .profile-tab.active {
@@ -3127,16 +3107,8 @@ h3 {
 }
 
 .profile-remove-button {
-  margin-top: 8px;
-  min-height: 36px;
-  padding: 4px 10px;
-  border: 1px solid var(--lp-border);
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--lp-muted);
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
+  width: fit-content;
+  margin: 8px auto 0;
 }
 
 .profile-remove-button:hover {
@@ -3933,7 +3905,11 @@ h3 {
 .clear-filters-button,
 .show-more-button,
 .secondary-button,
-.mobile-filter-pill {
+.mobile-filter-pill,
+.quiet-outline-button,
+.profile-wrapped-flip-btn,
+.profile-tab,
+.profile-remove-button {
   min-height: 36px;
   padding: 0 14px;
   border: 1px solid color-mix(in srgb, var(--lp-text) 20%, transparent);

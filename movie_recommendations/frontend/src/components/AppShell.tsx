@@ -300,6 +300,7 @@ export default function AppShell({
   const location = useLocation()
   const { industry, setIndustry, signOut, pageResetKey, resetActiveSection } = useAppData()
   const accountName = profile.profile?.full_name || profile.name || profile.email || 'Account'
+  const isAccountSection = ['/account', '/preferences', '/admin'].includes(location.pathname)
   const username = profile.profile?.username
   const avatarUrl = !avatarFailed ? sanitizeAvatarUrl(profile.avatar_url || profile.profile?.avatar_url) : null
   const initials = getInitials(accountName, profile.email)
@@ -380,11 +381,12 @@ export default function AppShell({
           </button>
           <div className="profile-menu-container" ref={profileMenuRef}>
             <button
-              className="top-account"
+              className={`top-account${isAccountSection ? ' active' : ''}`}
               type="button"
               aria-label={`Account menu: ${accountName}`}
               aria-haspopup="menu"
               aria-expanded={profileMenuOpen}
+              aria-current={isAccountSection ? 'page' : undefined}
               onClick={() => setProfileMenuOpen((open) => !open)}
             >
               {avatarUrl ? (
