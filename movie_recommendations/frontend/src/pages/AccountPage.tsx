@@ -29,7 +29,6 @@ function ProfileCardFront({
   onEditIndustries,
   canChangePassword,
   onFlipWrapped,
-  onSignOut,
 }: {
   name: string
   username?: string
@@ -46,7 +45,6 @@ function ProfileCardFront({
   onEditIndustries: () => void
   canChangePassword: boolean
   onFlipWrapped: () => void
-  onSignOut: () => void
 }) {
   return (
     <div className="profile-card-face profile-card-front">
@@ -66,7 +64,7 @@ function ProfileCardFront({
         </div>
         <div className="profile-identity-copy">
           <div className="profile-name-row">
-            <h1>{name}</h1>
+            <h2>{name}</h2>
             <span className="profile-role-badge">{role === 'admin' ? 'Administrator' : 'Member'}</span>
           </div>
           <p className="profile-email-line">
@@ -124,24 +122,18 @@ function ProfileCardFront({
           ) : (
             <div className="profile-empty-industries">
               <span>No industries selected yet</span>
-              <button type="button" className="secondary-button" onClick={onEditIndustries}>
-                Add industries
-              </button>
             </div>
           )}
+          <button type="button" className="secondary-button profile-edit-industries-button" onClick={onEditIndustries}>
+            {editingIndustries ? 'Close industries editor' : 'Edit industries'}
+          </button>
         </div>
       </div>
 
       <div className="profile-card-actions">
-        <button type="button" className="secondary-button" onClick={onEditIndustries}>
-          {editingIndustries ? 'Close industries editor' : 'Edit industries'}
-        </button>
         {canChangePassword && (
           <Link className="secondary-button" to="/reset-password">Change password</Link>
         )}
-        <button className="quiet-outline-button" type="button" onClick={onSignOut}>
-          Log out
-        </button>
       </div>
     </div>
   )
@@ -169,8 +161,8 @@ function ProfileCardBack({
           <BrandMark />
           <span className="wrapped-arcade-label">LEEP WRAPPED</span>
         </div>
-        <button type="button" className="quiet-outline-button" onClick={onFlipBack}>
-          Back to profile
+        <button type="button" className="quiet-outline-button" onClick={onFlipBack} aria-label="Flip card back to your profile details">
+          View profile card
         </button>
       </div>
 
@@ -203,16 +195,20 @@ function ProfileCardBack({
                 <strong>{wrappedData.total_watch_time?.formatted || '—'}</strong>
               </div>
               {wrappedData.favourite_actor && (
-                <div className="wrapped-preview-actor">
-                  {wrappedData.favourite_actor.photo ? (
-                    <img
-                      src={wrappedData.favourite_actor.photo}
-                      alt={wrappedData.favourite_actor.name}
-                      referrerPolicy="no-referrer"
-                    />
-                  ) : (
-                    <span>{wrappedData.favourite_actor.name.slice(0, 2).toUpperCase()}</span>
-                  )}
+                <div className="wrapped-preview-chip">
+                  <span>Top Actor</span>
+                  <strong>{wrappedData.favourite_actor.name}</strong>
+                  <div className="wrapped-preview-actor" aria-hidden="true">
+                    {wrappedData.favourite_actor.photo ? (
+                      <img
+                        src={wrappedData.favourite_actor.photo}
+                        alt=""
+                        referrerPolicy="no-referrer"
+                      />
+                    ) : (
+                      <span>{wrappedData.favourite_actor.name.slice(0, 2).toUpperCase()}</span>
+                    )}
+                  </div>
                 </div>
               )}
             </div>
@@ -229,7 +225,7 @@ function ProfileCardBack({
 }
 
 export default function AccountPage() {
-  const { profile, session, library, toggleLibrary, openMovie, syncError, request, applyUserProfile, signOut } = useAppData()
+  const { profile, session, library, toggleLibrary, openMovie, syncError, request, applyUserProfile } = useAppData()
   const [activeTab, setActiveTab] = useState<ProfileTab>('wishlist')
   const [avatarFailed, setAvatarFailed] = useState(false)
   const [flipped, setFlipped] = useState(false)
@@ -362,7 +358,11 @@ export default function AccountPage() {
 
   return (
     <section className="account-page content-page">
-      <p className="eyebrow">YOUR LEEP PROFILE</p>
+      <header className="page-heading">
+        <p className="eyebrow">YOUR LEEP PROFILE</p>
+        <h1>{name}</h1>
+        <p>Manage your details, preferences, and saved movie lists.</p>
+      </header>
 
       <div className={`profile-card-scene${flipped ? ' is-flipped' : ''}`}>
         <div className="profile-card-inner">
@@ -390,7 +390,6 @@ export default function AccountPage() {
             }}
             canChangePassword={canChangePassword}
             onFlipWrapped={() => setFlipped(true)}
-            onSignOut={() => void signOut()}
           />
           <ProfileCardBack
             name={name}
@@ -478,7 +477,7 @@ export default function AccountPage() {
             {tabMovies.map((movie) => (
               <article className="movie-card" key={movie.id}>
                 <button
-                  className="movie-poster-button"
+                  className="movie-card-trigger"
                   type="button"
                   onClick={() => openMovie(movie)}
                   aria-label={`Open ${movie.title} details`}
@@ -486,6 +485,7 @@ export default function AccountPage() {
                   <div className="poster-frame is-loaded">
                     {movie.poster ? (
                       <img
+                        key={movie.poster}
                         className="movie-poster"
                         src={movie.poster}
                         alt={movie.year ? `Poster for ${movie.title} (${movie.year})` : `Poster for ${movie.title}`}
@@ -498,10 +498,12 @@ export default function AccountPage() {
                       <div className="poster-frame poster-failed"><span>Poster unavailable</span></div>
                     )}
                   </div>
+                  <div className="movie-card-copy">
+                    <span className="movie-title-text">{movie.title}</span>
+                    <p className="movie-meta">{movie.year || 'Year unknown'}</p>
+                  </div>
                 </button>
-                <div className="movie-card-copy">
-                  <button className="movie-title-button" type="button" onClick={() => openMovie(movie)}>{movie.title}</button>
-                  <p className="movie-meta">{movie.year || 'Year unknown'}</p>
+                <div className="movie-card-upcoming-action">
                   <button
                     type="button"
                     className="profile-remove-button"

@@ -2502,17 +2502,12 @@
   color: rgba(248, 250, 252, 0.84);
 }
 
-.profile-card-back .quiet-outline-button {
-  background: rgba(248, 250, 252, 0.14);
-  border-color: rgba(248, 250, 252, 0.55);
-  color: #f8fafc;
-}
-
+/* Buttons on the flipped card reuse the shared secondary pill style (keeps the
+   consolidated button system under 5 distinct computed styles). */
 .profile-card-back .quiet-outline-button:hover,
 .profile-card-back .quiet-outline-button:focus-visible {
-  background: rgba(248, 250, 252, 0.24);
-  border-color: #f8fafc;
-  color: #ffffff;
+  border-color: var(--accent);
+  color: var(--lp-link);
 }
 
 .profile-back-body h2 {
@@ -2537,18 +2532,13 @@
   width: 60%;
 }
 
+/* The Wrapped flip button uses the shared secondary pill style; the sparkles
+   icon supplies the accent, so no separate tinted variant is needed. */
 .profile-wrapped-flip-btn {
   margin-left: auto;
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  border-color: color-mix(in srgb, var(--accent) 60%, transparent);
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
-  color: var(--lp-link);
-}
-
-.profile-wrapped-flip-btn:hover {
-  background: color-mix(in srgb, var(--accent) 24%, transparent);
 }
 
 @keyframes profile-card-enter {
