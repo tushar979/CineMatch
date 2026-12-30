@@ -228,7 +228,6 @@
   border-color: var(--accent);
   background: var(--lp-selected);
   color: var(--lp-link);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 40%, transparent);
 }
 
 .page-content {
@@ -1552,7 +1551,7 @@
 }
 
 .movie-card-upcoming-action {
-  padding: 0 var(--space-3) var(--space-3);
+  padding: 4px var(--space-3) var(--space-4);
 }
 
 .movie-title-text,
@@ -2425,45 +2424,75 @@
   gap: 18px;
 }
 
+.profile-back-top {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
 .profile-back-brand {
   display: inline-flex;
   align-items: center;
   gap: 10px;
 }
 
-.wrapped-back-preview {
+.profile-back-body {
   display: flex;
-  flex-wrap: wrap;
+  flex: 1;
+  flex-direction: column;
   align-items: center;
-  gap: 10px;
+  justify-content: center;
+  gap: 18px;
+  width: 100%;
+  max-width: 760px;
+  margin: 0 auto;
+  text-align: center;
+}
+
+.wrapped-back-preview {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 12px;
   width: 100%;
 }
 
 .wrapped-preview-chip {
   display: flex;
+  height: 100%;
   flex-direction: column;
-  gap: 2px;
-  padding: 8px 12px;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 14px 16px;
   border-radius: var(--radius-md);
   border: 1px solid rgba(226, 185, 76, 0.28);
   background: rgba(255, 255, 255, 0.06);
+  text-align: center;
+}
+
+.wrapped-preview-actor-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .wrapped-preview-chip span {
-  font-size: 10px;
+  font-size: 12px;
   text-transform: uppercase;
   letter-spacing: 0.05em;
   color: rgba(248, 250, 252, 0.72);
 }
 
 .wrapped-preview-chip strong {
-  font-size: 13px;
+  font-size: 15px;
   color: #f5c451;
 }
 
 .wrapped-preview-actor {
-  width: 42px;
-  height: 42px;
+  width: 28px;
+  height: 28px;
   border-radius: var(--radius-pill);
   padding: 2px;
   background: linear-gradient(135deg, #f5c451, #8a4fff);
@@ -2514,6 +2543,10 @@
   margin: 0;
   font-size: clamp(24px, 3vw, 32px);
   color: #ffffff;
+}
+
+.profile-back-body .wrapped-open-btn {
+  margin-top: 4px;
 }
 
 .wrapped-back-skeleton {
@@ -3096,9 +3129,15 @@ h3 {
   color: var(--lp-link);
 }
 
+.profile-edit-industries-button {
+  width: fit-content;
+  justify-self: start;
+  margin-top: 8px;
+}
+
 .profile-remove-button {
   width: fit-content;
-  margin: 8px auto 0;
+  margin: 0;
 }
 
 .profile-remove-button:hover {
@@ -3900,6 +3939,7 @@ h3 {
 .profile-wrapped-flip-btn,
 .profile-tab,
 .profile-remove-button {
+  height: 36px;
   min-height: 36px;
   padding: 0 14px;
   border: 1px solid color-mix(in srgb, var(--lp-text) 20%, transparent);

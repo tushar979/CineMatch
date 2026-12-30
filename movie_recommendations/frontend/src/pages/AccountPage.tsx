@@ -197,17 +197,19 @@ function ProfileCardBack({
               {wrappedData.favourite_actor && (
                 <div className="wrapped-preview-chip">
                   <span>Top Actor</span>
-                  <strong>{wrappedData.favourite_actor.name}</strong>
-                  <div className="wrapped-preview-actor" aria-hidden="true">
-                    {wrappedData.favourite_actor.photo ? (
-                      <img
-                        src={wrappedData.favourite_actor.photo}
-                        alt=""
-                        referrerPolicy="no-referrer"
-                      />
-                    ) : (
-                      <span>{wrappedData.favourite_actor.name.slice(0, 2).toUpperCase()}</span>
-                    )}
+                  <div className="wrapped-preview-actor-row">
+                    <div className="wrapped-preview-actor" aria-hidden="true">
+                      {wrappedData.favourite_actor.photo ? (
+                        <img
+                          src={wrappedData.favourite_actor.photo}
+                          alt=""
+                          referrerPolicy="no-referrer"
+                        />
+                      ) : (
+                        <span>{wrappedData.favourite_actor.name.slice(0, 2).toUpperCase()}</span>
+                      )}
+                    </div>
+                    <strong>{wrappedData.favourite_actor.name}</strong>
                   </div>
                 </div>
               )}
