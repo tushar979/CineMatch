@@ -2,7 +2,10 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { useAppData } from '../api-context'
 import { readGenreCache } from '../cache/leepDb'
+import { ActorAvatar } from '../components/ActorCard'
+import ByActorBrowse from '../components/ByActorView'
 import MovieGrid from '../components/MovieGrid'
+import curatedActorsData from '../data/curated_actors.json'
 import { PageSkeleton } from '../components/Skeletons'
 import { usePageMeta } from '../hooks/usePageMeta'
 import type { Movie, MovieFilterMetadata, MovieItem } from '../types'
@@ -181,33 +184,6 @@ const pages = {
   },
 } as const
 
-function ActorPortrait({ name, image }: { name: string; image?: string }) {
-  const [failed, setFailed] = useState(false)
-  const initials = name
-    .split(/\s+/)
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((part) => part[0]?.toUpperCase() || '')
-    .join('') || 'A'
-  if (!image || failed) {
-    return (
-      <div className="actor-initials-fallback" aria-hidden="true">
-        {initials}
-      </div>
-    )
-  }
-  return (
-    <img
-      src={image}
-      alt={name}
-      loading="lazy"
-      width="100"
-      height="100"
-      onError={() => setFailed(true)}
-    />
-  )
-}
-
 type DiscoveryPageId = keyof typeof pages
 
 export default function DiscoveryPage({ page }: { page: DiscoveryPageId }) {
@@ -236,6 +212,9 @@ export default function DiscoveryPage({ page }: { page: DiscoveryPageId }) {
   const [descriptionSearched, setDescriptionSearched] = useState(false)
   const [actor, setActor] = useState<ActorItem | null>(null)
   const [actors, setActors] = useState<ActorItem[]>([])
+  const [industryActorsMap, setIndustryActorsMap] = useState<Record<string, ActorItem[]>>({})
+  const [actorChipIndustry, setActorChipIndustry] = useState<string>('All')
+  const [actorSearching, setActorSearching] = useState(false)
   const [caption, setCaption] = useState('')
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
@@ -274,10 +253,6 @@ export default function DiscoveryPage({ page }: { page: DiscoveryPageId }) {
     () => page === 'for-you' ? { liked: library.liked, watched: library.watched } : null,
     [library.liked, library.watched, page],
   )
-  const preferredIndustriesParam = industry === 'All' && profile?.profile?.preferred_industries?.length
-    ? profile.profile.preferred_industries.join(',')
-    : ''
-
   const filterKey = useMemo(() => JSON.stringify({
     page,
     industry: page === 'by-actor' ? 'All' : industry,
@@ -467,53 +442,97 @@ export default function DiscoveryPage({ page }: { page: DiscoveryPageId }) {
     return () => controller.abort()
   }, [filterMetadata, filterMovieIdsKey, request])
 
+  // Load full per-industry curated actor lists with TMDB IDs & photos (bypasses multi-industry 24-cap)
   useEffect(() => {
     if (page !== 'by-actor' || actor) return
-    const trimmed = query.trim()
-    const cacheKey = `${industry}|${preferredIndustriesParam}`
-    if (!trimmed) {
-      const cached = actorSuggestionCache.get(cacheKey)
-      if (cached && cached.expiresAt > Date.now()) {
-        setActors(cached.items)
-        setError('')
-        return
+    const curatedIndustries = Object.keys(curatedActorsData)
+    const targets = actorChipIndustry === 'All'
+      ? curatedIndustries
+      : curatedIndustries.includes(actorChipIndustry) ? [actorChipIndustry] : []
+
+    let active = true
+    const controller = new AbortController()
+
+    // Hydrate cached per-industry lists immediately
+    const initial: Record<string, ActorItem[]> = {}
+    const toFetch: string[] = []
+    for (const ind of targets) {
+      const cacheKey = `${ind}|`
+      const mem = actorSuggestionCache.get(cacheKey)
+      if (mem && mem.expiresAt > Date.now() && mem.items.length > 0) {
+        initial[ind] = mem.items
+        continue
       }
       try {
-        const rawPreload = localStorage.getItem(`preload:actors:${industry}:${preferredIndustriesParam}`)
-        if (rawPreload) {
-          const parsed = JSON.parse(rawPreload) as { expiresAt: number; items: ActorItem[] }
+        const raw = localStorage.getItem(`preload:actors:${ind}:`)
+        if (raw) {
+          const parsed = JSON.parse(raw) as { expiresAt: number; items: ActorItem[] }
           if (Array.isArray(parsed.items) && parsed.items.length > 0) {
-            setActors(parsed.items)
-            setError('')
+            initial[ind] = parsed.items
+            if (parsed.expiresAt > Date.now()) continue
           }
         }
       } catch { /* Ignore */ }
+      toFetch.push(ind)
     }
+    if (Object.keys(initial).length > 0) {
+      setIndustryActorsMap((prev) => ({ ...prev, ...initial }))
+    }
+
+    if (!toFetch.length) return () => { active = false; controller.abort() }
+
+    // Fetch missing/stale industries with limited concurrency
+    const fetchIndustry = async (ind: string) => {
+      try {
+        const params = new URLSearchParams({ q: '', industry: ind })
+        const response = await request<{ items: ActorItem[] }>(`/api/actors?${params}`, { signal: controller.signal })
+        if (!active || controller.signal.aborted) return
+        const nextItems = response.items || []
+        if (nextItems.length > 0) {
+          actorSuggestionCache.set(`${ind}|`, { expiresAt: Date.now() + FILTER_CACHE_TTL_MS, items: nextItems })
+          try {
+            localStorage.setItem(
+              `preload:actors:${ind}:`,
+              JSON.stringify({ expiresAt: Date.now() + FILTER_CACHE_TTL_MS, items: nextItems }),
+            )
+          } catch { /* Ignore */ }
+          setIndustryActorsMap((prev) => ({ ...prev, [ind]: nextItems }))
+        }
+      } catch {
+        // Keep curated placeholder list visible if this industry request fails
+      }
+    }
+
+    void (async () => {
+      const concurrency = 3
+      for (let i = 0; i < toFetch.length; i += concurrency) {
+        if (!active || controller.signal.aborted) break
+        await Promise.all(toFetch.slice(i, i + concurrency).map(fetchIndustry))
+      }
+    })()
+
+    return () => {
+      active = false
+      controller.abort()
+    }
+  }, [actor, actorChipIndustry, page, request, retryKey])
+
+  // Debounced all-industry actor search (only when query is non-empty)
+  useEffect(() => {
+    if (page !== 'by-actor' || actor) return
+    const trimmed = query.trim()
+    if (!trimmed) {
+      setActorSearching(false)
+      setActors([])
+      return
+    }
+    setActorSearching(true)
     const controller = new AbortController()
     const timer = window.setTimeout(() => {
-      const params = new URLSearchParams({ q: query })
-      if (!trimmed) {
-        params.set('industry', industry)
-        if (preferredIndustriesParam) {
-          params.set('industries', preferredIndustriesParam)
-        }
-      }
+      const params = new URLSearchParams({ q: trimmed })
       request<{ items: ActorItem[] }>(`/api/actors?${params}`, { signal: controller.signal })
         .then((response) => {
-          const nextActors = response.items || []
-          if (!trimmed) {
-            actorSuggestionCache.set(cacheKey, {
-              expiresAt: Date.now() + FILTER_CACHE_TTL_MS,
-              items: nextActors,
-            })
-            try {
-              localStorage.setItem(
-                `preload:actors:${industry}:${preferredIndustriesParam}`,
-                JSON.stringify({ expiresAt: Date.now() + FILTER_CACHE_TTL_MS, items: nextActors }),
-              )
-            } catch { /* Ignore */ }
-          }
-          setActors(nextActors)
+          setActors(response.items || [])
           setError('')
         })
         .catch((reason: unknown) => {
@@ -521,9 +540,12 @@ export default function DiscoveryPage({ page }: { page: DiscoveryPageId }) {
             setError(reason instanceof Error ? reason.message : "We couldn't load this right now.")
           }
         })
-    }, trimmed ? 250 : 0)
+        .finally(() => {
+          if (!controller.signal.aborted) setActorSearching(false)
+        })
+    }, 250)
     return () => { window.clearTimeout(timer); controller.abort() }
-  }, [actor, industry, page, preferredIndustriesParam, query, request, retryKey])
+  }, [actor, page, query, request, retryKey])
 
   useEffect(() => {
     if (page !== 'by-actor' || !actor) return
@@ -812,12 +834,38 @@ export default function DiscoveryPage({ page }: { page: DiscoveryPageId }) {
     && (serverExhausted || !serverFiltersActive)
 
   return (
-    <section className="content-page">
-      <header className="page-heading">
-        <p className="eyebrow">DISCOVER</p>
-        <h1>{content.title}</h1>
-        <p>{content.subtitle}</p>
-      </header>
+    <section className={`content-page${page === 'by-actor' ? ' ba-content-page' : ''}`}>
+      {page !== 'by-actor' && (
+        <header className="page-heading">
+          <p className="eyebrow">DISCOVER</p>
+          <h1>{content.title}</h1>
+          <p>{content.subtitle}</p>
+        </header>
+      )}
+      {page === 'by-actor' && actor && (
+        <header className="ba-profile-header">
+          <ActorAvatar name={actor.name} image={actor.image} size={96} />
+          <div className="ba-profile-info">
+            <p className="eyebrow ba-eyebrow">FILMOGRAPHY</p>
+            <h1 className="ba-profile-name">{actor.name}</h1>
+            <div className="ba-profile-meta">
+              {actor.industry && <span className="ba-actor-pill">{actor.industry}</span>}
+              {!loading && actorTotalMatching !== null && (
+                <span className="ba-movie-count" aria-live="polite">
+                  {actorTotalMatching} {actorTotalMatching === 1 ? 'movie' : 'movies'}
+                </span>
+              )}
+            </div>
+          </div>
+          <button
+            type="button"
+            className="ba-back-btn"
+            onClick={() => { setActor(null); setItems([]); resetPagination(); setActorTotalMatching(null); setError('') }}
+          >
+            Back to actors
+          </button>
+        </header>
+      )}
 
       {canShowMovieGrid && (
         <>
@@ -1191,41 +1239,47 @@ export default function DiscoveryPage({ page }: { page: DiscoveryPageId }) {
         </>
       )}
       {page === 'by-actor' && !actor && (
-        <>
-          <div className="page-controls">
-            <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search actors" aria-label="Search actors" />
-          </div>
-          <p className="muted-copy search-scope-note">Search covers all industries</p>
-          {error && (
-            <div className="error-message" role="alert">
-              <span>{error}</span>{' '}
-              <button type="button" className="secondary-button" onClick={() => { setError(''); setRetryKey((k) => k + 1) }}>
-                Try again
-              </button>
-            </div>
-          )}
-          {actors.length ? (
-            <div className="actor-grid">
-              {actors.map((person) => (
-                <button className="actor-card" type="button" key={person.id} onClick={() => { setActor(person); setItems([]); resetPagination(); setError('') }}>
-                  <ActorPortrait name={person.name} image={person.image} />
-                  <span>{person.name}</span>
-                  {person.industry && <span className="actor-industry-badge">{person.industry}</span>}
-                </button>
-              ))}
-            </div>
-          ) : !error ? <p className="empty-state">No actor matches. Clear the search to see popular actors.</p> : null}
-        </>
-      )}
-      {page === 'by-actor' && actor && (
-        <div className="selected-actor">
-          <img src={actor.image} alt={actor.name} width="58" height="58" />
-          <div>
-            <strong>{actor.name}</strong>
-            {actor.industry && <div><span className="actor-industry-badge">{actor.industry}</span></div>}
-          </div>
-          <button type="button" onClick={() => { setActor(null); setItems([]); resetPagination() }}>Change actor</button>
-        </div>
+        <ByActorBrowse
+          query={query}
+          onQueryChange={(val) => setQuery(val)}
+          searchResults={actors}
+          industryActorsMap={industryActorsMap}
+          suggestionsLoading={actorSearching}
+          activeIndustry={actorChipIndustry}
+          onIndustryChange={(ind) => setActorChipIndustry(ind)}
+          preferredIndustries={profile?.profile?.preferred_industries || []}
+          onSelectActor={(person) => {
+            setItems([])
+            resetPagination()
+            setActorTotalMatching(null)
+            setError('')
+            if (person.id.startsWith('curated:')) {
+              setLoading(true)
+              const params = new URLSearchParams({ q: person.name })
+              void request<{ items: ActorItem[] }>(`/api/actors?${params}`)
+                .then((res) => {
+                  const match = (res.items || []).find(
+                    (a) => a.name.toLowerCase() === person.name.toLowerCase(),
+                  ) || res.items?.[0]
+                  if (match) {
+                    setActor({ ...match, industry: match.industry || person.industry })
+                  } else {
+                    setError("We couldn't load this right now.")
+                  }
+                })
+                .catch(() => setError("We couldn't load this right now."))
+                .finally(() => setLoading(false))
+              return
+            }
+            setActor(person)
+          }}
+          error={error}
+          onRetry={() => { setError(''); setRetryKey((k) => k + 1) }}
+          requestSearch={(val) => {
+            setQuery(val)
+            setRetryKey((k) => k + 1)
+          }}
+        />
       )}
       {page === 'by-description' && (
         <form className="description-form" onSubmit={searchDescription}>
