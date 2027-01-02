@@ -213,6 +213,7 @@ export default function DiscoveryPage({ page }: { page: DiscoveryPageId }) {
   const [actors, setActors] = useState<ActorItem[]>([])
   const [industryActorsMap, setIndustryActorsMap] = useState<Record<string, ActorItem[]>>({})
   const [actorChipIndustry, setActorChipIndustry] = useState<string>('All')
+  const [actorMediaFilter, setActorMediaFilter] = useState<'all' | 'movie' | 'tv'>('all')
   const [actorSearching, setActorSearching] = useState(false)
   const [caption] = useState('')
   const [error, setError] = useState('')
@@ -1273,12 +1274,30 @@ export default function DiscoveryPage({ page }: { page: DiscoveryPageId }) {
           </button>
         </div>
       )}
+      {page === 'by-actor' && actor && (
+        <div className="media-segment-filter ba-media-toggle" role="tablist" aria-label="Filter filmography by type">
+          {(['all', 'movie', 'tv'] as const).map((tab) => (
+            <button
+              key={tab}
+              type="button"
+              role="tab"
+              aria-selected={actorMediaFilter === tab}
+              className={`media-segment-btn${actorMediaFilter === tab ? ' is-active' : ''}`}
+              onClick={() => setActorMediaFilter(tab)}
+            >
+              {tab === 'all' ? 'All' : tab === 'movie' ? 'Movies' : 'Series'}
+            </button>
+          ))}
+        </div>
+      )}
       {loading && !items.length ? <PageSkeleton /> : (
         <>
           {canShowMovieGrid && (!error || displayedItems.length > 0) && (
             <>
               <MovieGrid
-                items={displayedItems}
+                items={page === 'by-actor' && actorMediaFilter !== 'all'
+                  ? displayedItems.filter((row) => (row.movie.media_type === 'tv' ? 'tv' : 'movie') === actorMediaFilter)
+                  : displayedItems}
                 onOpen={openMovie}
                 upcoming={page === 'upcoming'}
                 emptyMessage={page === 'liked-movies'

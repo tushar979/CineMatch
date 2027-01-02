@@ -29,6 +29,8 @@ export function preloadRouteChunk(path: string): void {
 
   if (key === '/trending' || key === '/for-you' || key === '/by-actor' || key === '/by-description' || key === '/upcoming' || key === '/liked-movies' || key === '/family') {
     void import('../pages/DiscoveryPage').catch(() => { preloadedChunks.delete(key) })
+  } else if (key === '/series') {
+    void import('../pages/SeriesPage').catch(() => { preloadedChunks.delete(key) })
   } else if (key === 'genre') {
     void import('../pages/GenrePage').catch(() => { preloadedChunks.delete(key) })
   } else if (key === '/editors-choice' || key === '/hidden-gems' || key === '/collection') {
@@ -82,6 +84,7 @@ export function scheduleHomePreload({
 
     // Preload lazy route chunks quietly.
     preloadRouteChunk('/trending')
+    preloadRouteChunk('/series')
     preloadRouteChunk('genre')
     if (isSignedIn) preloadRouteChunk('/account')
 

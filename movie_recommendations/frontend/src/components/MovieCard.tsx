@@ -65,26 +65,33 @@ export default function MovieCard({
   const isLoaded = hasPoster && loadedPoster === poster
   const displayTitle = formatMovieTitle(movie.title)
 
+  const isSeries = movie.media_type === 'tv'
+  const libraryItem: Movie = isSeries
+    ? { ...movie, media_type: 'tv' }
+    : { ...movie, media_type: movie.media_type || 'movie' }
   const liked = Boolean(library.liked[movie.id])
   const wishlisted = Boolean(library.reminders[movie.id])
   const imdbRating = rating?.rating ?? movie.imdb_rating ?? movie.gem?.imdb_rating
   const leepScore = movie.score?.final
   const primaryGenre = movie.genres?.[0]
+  const seasonsCount = movie.number_of_seasons
   const metaLine = upcoming
     ? releaseLabel(movie)
-    : [movie.year || null, primaryGenre || null].filter(Boolean).join(' · ')
+    : isSeries && seasonsCount && seasonsCount > 0
+      ? [movie.year || null, `${seasonsCount} ${seasonsCount === 1 ? 'season' : 'seasons'}`].filter(Boolean).join(' · ')
+      : [movie.year || null, primaryGenre || null].filter(Boolean).join(' · ')
   const releaseBadge = getReleaseBadge(movie, upcoming)
 
   const handleLike = (event: React.MouseEvent) => {
     event.stopPropagation()
-    toggleLibrary('liked', movie)
+    toggleLibrary('liked', libraryItem)
     setLikePop(true)
     window.setTimeout(() => setLikePop(false), 320)
   }
 
   const handleWishlist = (event: React.MouseEvent) => {
     event.stopPropagation()
-    toggleLibrary('reminders', movie)
+    toggleLibrary('reminders', libraryItem)
   }
 
   return (
@@ -150,12 +157,16 @@ export default function MovieCard({
           </div>
         </button>
 
-        {/* Optional Top 10 / Rank badge */}
-        {rank != null && (
+        {/* Optional Top 10 / Rank badge or SERIES pill */}
+        {rank != null ? (
           <span className="mc-rank-badge" aria-label={`Rank ${rank}`}>
             #{rank}
           </span>
-        )}
+        ) : isSeries ? (
+          <span className="mc-series-pill" aria-label="Web series">
+            SERIES
+          </span>
+        ) : null}
 
         {/* Top-right floating glass actions */}
         {showActions && (

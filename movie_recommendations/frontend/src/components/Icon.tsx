@@ -27,6 +27,7 @@ export type IconName =
   | 'chevron-down'
   | 'sliders'
   | 'bookmark'
+  | 'tv'
 
 const shapes: Record<IconName, ReactNode> = {
   home: <>
@@ -105,6 +106,10 @@ const shapes: Record<IconName, ReactNode> = {
     <circle cx="10" cy="18" r="2" fill="var(--lp-card)" />
   </>,
   bookmark: <path d="M6 4h12a1 1 0 0 1 1 1v16l-7-4-7 4V5a1 1 0 0 1 1-1Z" />,
+  tv: <>
+    <rect x="2" y="7" width="20" height="14" rx="2" />
+    <path d="m17 2-5 5-5-5" />
+  </>,
 }
 
 export default function Icon({

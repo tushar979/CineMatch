@@ -19,7 +19,7 @@ from urllib.parse import urlparse
 import requests
 from authlib.jose import JsonWebKey, JsonWebToken
 from authlib.jose.errors import JoseError
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
@@ -27,6 +27,7 @@ import catalog as catalog_module
 import gems
 import homepage_snapshot
 import search as movie_search
+import series as series_module
 import omdb
 import ratings
 import scores as scoring
@@ -606,7 +607,11 @@ def _movie_id(movie_id: str) -> str:
 
 
 def _public_movies(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [row for row in rows if isinstance(row, dict) and row.get("id") and row.get("title")]
+    return [
+        series_module.tag_movie_media_type(row)
+        for row in rows
+        if isinstance(row, dict) and row.get("id") and row.get("title")
+    ]
 
 
 def _record_search(db: Database | None, query: str, industry: str, mode: str, started: float,
@@ -1841,6 +1846,130 @@ def _nearest_actor_suggestion(movies: list[dict[str, Any]], filters: dict[str, A
     return None
 
 
+@app.get("/api/series/trending")
+def series_trending(
+    response: Response,
+    industry: str = "All",
+    genre: str = "",
+    page: int = Query(default=1, ge=1, le=500),
+    identity: Identity = Depends(current_identity),
+):
+    response.headers["Cache-Control"] = "public, max-age=300, stale-while-revalidate=900"
+    try:
+        return series_module.trending_series(
+            _env("TMDB_KEY"),
+            industry=industry,
+            genre=genre,
+            page=page,
+            db=_database(),
+        )
+    except RuntimeError as exc:
+        logger.warning("GET /api/series/trending failed (returning 502): %s", exc)
+        raise HTTPException(status_code=502, detail="We couldn't load this right now.") from None
+
+
+@app.get("/api/series/discover")
+def series_discover(
+    response: Response,
+    genre: str = "",
+    industry: str = "All",
+    language: str = "",
+    year: int | None = None,
+    era: str = "all",
+    min_imdb: float | None = None,
+    sort: str = "popularity",
+    page: int = Query(default=1, ge=1, le=500),
+    identity: Identity = Depends(current_identity),
+):
+    response.headers["Cache-Control"] = "public, max-age=300, stale-while-revalidate=900"
+    try:
+        return series_module.discover_series(
+            _env("TMDB_KEY"),
+            genre=genre,
+            industry=industry,
+            language=language,
+            year=year,
+            era=era,
+            min_imdb=min_imdb,
+            sort=sort,
+            page=page,
+            db=_database(),
+        )
+    except RuntimeError as exc:
+        logger.warning("GET /api/series/discover failed (returning 502): %s", exc)
+        raise HTTPException(status_code=502, detail="We couldn't load this right now.") from None
+
+
+@app.get("/api/series/{series_id}/season/{season_number}")
+def series_season(
+    series_id: str,
+    season_number: int,
+    response: Response,
+    identity: Identity = Depends(current_identity),
+):
+    response.headers["Cache-Control"] = "public, max-age=900, stale-while-revalidate=3600"
+    try:
+        return series_module.series_season_details(_env("TMDB_KEY"), series_id, season_number)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid series id.") from None
+    except RuntimeError as exc:
+        logger.warning("GET /api/series/%s/season/%s failed (returning 502): %s", series_id, season_number, exc)
+        raise HTTPException(status_code=502, detail="We couldn't load this right now.") from None
+
+
+@app.get("/api/series/{series_id}")
+def series_detail(
+    series_id: str,
+    response: Response,
+    identity: Identity = Depends(current_identity),
+):
+    response.headers["Cache-Control"] = "public, max-age=900, stale-while-revalidate=3600"
+    try:
+        return series_module.series_details(_env("TMDB_KEY"), series_id, db=_database())
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid series id.") from None
+    except RuntimeError as exc:
+        logger.warning("GET /api/series/%s failed (returning 502): %s", series_id, exc)
+        raise HTTPException(status_code=502, detail="We couldn't load this right now.") from None
+
+
+@app.get("/api/search")
+def combined_search(
+    q: str = Query(default="", min_length=1, max_length=200),
+    page: int = Query(default=1, ge=1, le=50),
+    identity: Identity = Depends(current_identity),
+):
+    query = q.strip()
+    if not query:
+        return {"items": [], "movies": [], "series": [], "query": ""}
+    movies_out: list[dict[str, Any]] = []
+    series_out: list[dict[str, Any]] = []
+    try:
+        raw_movies = _catalog("All").search(query)
+        movies_out = _public_movies(raw_movies)
+    except Exception as exc:
+        logger.warning("GET /api/search movie lookup failed: %s", exc)
+    try:
+        series_out = series_module.search_series(_env("TMDB_KEY"), query, page=page)
+    except Exception as exc:
+        logger.warning("GET /api/search series lookup failed: %s", exc)
+    if not movies_out and not series_out:
+        return {"items": [], "movies": [], "series": [], "query": query}
+    # Interleave movies and series so both appear prominently.
+    combined: list[dict[str, Any]] = []
+    for idx in range(max(len(movies_out), len(series_out))):
+        if idx < len(movies_out):
+            combined.append(movies_out[idx])
+        if idx < len(series_out):
+            combined.append(series_out[idx])
+    return {
+        "items": combined,
+        "movies": movies_out,
+        "series": series_out,
+        "query": query,
+    }
+
+
 @app.get("/api/actors/{actor_id}/movies")
 def actor_movies(
     actor_id: str,
@@ -1856,6 +1985,7 @@ def actor_movies(
     min_imdb: float | None = None,
     min_leep: float | None = None,
     hidden_gems_only: bool = False,
+    include_tv: bool = True,
     batch: int = Query(default=0, ge=0, le=20),
     identity: Identity = Depends(current_identity),
 ):
@@ -1867,7 +1997,13 @@ def actor_movies(
         min_imdb=min_imdb, min_leep=min_leep, hidden_gems_only=hidden_gems_only, sort_by="default",
     )
     try:
-        full_list = _get_full_actor_filmography(catalog, actor)
+        full_list = [series_module.tag_movie_media_type(m) for m in _get_full_actor_filmography(catalog, actor)]
+        if include_tv and catalog.live:
+            try:
+                tv_credits = series_module.actor_tv_credits(_env("TMDB_KEY"), actor_id)
+                full_list = [*full_list, *tv_credits]
+            except Exception as tv_exc:
+                logger.warning("Actor %s TV credits lookup failed: %s", actor_id, tv_exc)
         page_rows = [{"movie": m, "reason": ""} for m in full_list]
         matched, metadata_map = _enrich_and_filter_batch(
             db,

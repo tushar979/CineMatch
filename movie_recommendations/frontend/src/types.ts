@@ -1,5 +1,7 @@
 export type Movie = {
   id: string
+  media_type?: 'movie' | 'tv'
+  tmdb_id?: number | null
   title: string
   year?: number | null
   rating?: number | null
@@ -9,9 +11,18 @@ export type Movie = {
   genres?: string[]
   lang?: string | null
   story?: string
+  overview?: string
   poster?: string | null
+  backdrop?: string | null
   date?: string | null
+  first_air_date?: string | null
+  last_air_date?: string | null
   status?: string
+  number_of_seasons?: number | null
+  number_of_episodes?: number | null
+  episode_runtime?: number | null
+  origin_country?: string[]
+  industry?: string
   director?: string
   country?: string
   gem?: { imdb_rating?: number; imdb_votes?: number }

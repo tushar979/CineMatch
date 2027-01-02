@@ -451,6 +451,67 @@ function ForYouHomeSection({
   )
 }
 
+function SeriesHomeRow({
+  title,
+  cacheKey,
+  endpoint,
+}: {
+  title: string
+  cacheKey: string
+  endpoint: string
+}) {
+  const { request, openMovie } = useAppData()
+  const [items, setItems] = useState<MovieItem[]>([])
+  const [loading, setLoading] = useState(true)
+
+  useEffect(() => {
+    let active = true
+    const controller = new AbortController()
+    void readGenreCache(cacheKey).then(({ entry }) => {
+      if (active && entry?.items?.length) {
+        setItems(entry.items)
+        setLoading(false)
+      }
+    })
+    request<{ items: Movie[] }>(endpoint, { signal: controller.signal })
+      .then((res) => {
+        if (!active || controller.signal.aborted) return
+        const mapped: MovieItem[] = (res.items || []).slice(0, 18).map((s) => ({
+          movie: { ...s, media_type: 'tv' },
+          rating: s.rating != null ? { rating: s.rating, votes: s.votes ?? undefined } : null,
+        }))
+        setItems(mapped)
+        if (mapped.length) void writeGenreCache(cacheKey, mapped)
+      })
+      .catch(() => { /* Keep cached items on transient failure */ })
+      .finally(() => {
+        if (active && !controller.signal.aborted) setLoading(false)
+      })
+    return () => {
+      active = false
+      controller.abort()
+    }
+  }, [cacheKey, endpoint, request])
+
+  if (!loading && items.length === 0) return null
+  return (
+    <section className="home-section">
+      <div className="section-heading">
+        <h2>{title}</h2>
+        <Link className="view-all-link" to="/series">
+          <span>View all</span>
+          <Icon name="arrow-right" size={14} />
+        </Link>
+      </div>
+      {loading && items.length === 0 ? (
+        <SectionSkeleton title={title} to="/series" />
+      ) : (
+        <MovieGrid items={items} onOpen={openMovie} carousel />
+      )}
+    </section>
+  )
+}
+
 export default function HomePage() {
   usePageMeta({
     title: 'Leep — Movie Recommendations by Actor, Plot & Mood',
@@ -464,6 +525,7 @@ export default function HomePage() {
   const [searchError, setSearchError] = useState('')
   const [searching, setSearching] = useState(false)
   const [hasSearched, setHasSearched] = useState(false)
+  const [searchFilter, setSearchFilter] = useState<'all' | 'movie' | 'tv'>('all')
   const [collection, setCollection] = useState('World Cinema')
   const [snapshot, setSnapshot] = useState<HomepageSnapshotData | null>(null)
   const [snapshotLoading, setSnapshotLoading] = useState(true)
@@ -536,8 +598,9 @@ export default function HomePage() {
     setHasSearched(false)
     try {
       const params = new URLSearchParams({ q: query.trim() })
-      const response = await request<{ items: Movie[] }>(`/api/search/title?${params}`)
+      const response = await request<{ items: Movie[] }>(`/api/search?${params}`)
       setResults(response.items || [])
+      setSearchFilter('all')
       setHasSearched(true)
     } catch (reason) {
       setSearchError(reason instanceof Error ? reason.message : 'Title search is unavailable.')
@@ -575,12 +638,39 @@ export default function HomePage() {
         {!searching && hasSearched && query.trim() && !searchError && results.length === 0 && (
           <p className="empty-state" role="status">No title matches that search. Try another title.</p>
         )}
-        {results.length > 0 && (
-          <div className="home-search-results">
-            <div className="section-heading"><h2>Search results</h2></div>
-            <MovieGrid items={results.map((movie) => ({ movie }))} onOpen={openMovie} />
-          </div>
-        )}
+        {results.length > 0 && (() => {
+          const filteredResults = results.filter((item) => {
+            if (searchFilter === 'all') return true
+            const mt = item.media_type === 'tv' ? 'tv' : 'movie'
+            return mt === searchFilter
+          })
+          return (
+            <div className="home-search-results">
+              <div className="section-heading">
+                <h2>Search results</h2>
+                <div className="media-segment-filter" role="tablist" aria-label="Filter search results by type">
+                  {(['all', 'movie', 'tv'] as const).map((tab) => (
+                    <button
+                      key={tab}
+                      type="button"
+                      role="tab"
+                      aria-selected={searchFilter === tab}
+                      className={`media-segment-btn${searchFilter === tab ? ' is-active' : ''}`}
+                      onClick={() => setSearchFilter(tab)}
+                    >
+                      {tab === 'all' ? 'All' : tab === 'movie' ? 'Movies' : 'Series'}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <MovieGrid
+                items={filteredResults.map((movie) => ({ movie }))}
+                onOpen={openMovie}
+                emptyMessage={`No ${searchFilter === 'tv' ? 'series' : 'movies'} match that search.`}
+              />
+            </div>
+          )
+        })()}
         <div className="hero-actions">
           <Link to="/by-actor"><Icon name="user" size={18} /> <span>Explore by actor</span></Link>
           <Link to="/by-description"><Icon name="message-square" size={18} /> <span>Find by description</span></Link>
@@ -620,6 +710,16 @@ export default function HomePage() {
         {genreSections.map((sec) => (
           <HomeGenreSection key={sec.slug} title={sec.title} slug={sec.slug} />
         ))}
+        <SeriesHomeRow
+          title="Trending Web Series"
+          cacheKey="series:home:trending:All"
+          endpoint="/api/series/trending?industry=All&page=1"
+        />
+        <SeriesHomeRow
+          title={industry && industry !== 'All' ? `Popular Web Series in ${industry}` : 'Popular Web Series'}
+          cacheKey={`series:home:popular:${industry || 'All'}`}
+          endpoint={`/api/series/discover?${new URLSearchParams({ industry: industry || 'All', sort: 'popularity', page: '1' })}`}
+        />
         <ActorSpotlightSections />
       </div>
     </>

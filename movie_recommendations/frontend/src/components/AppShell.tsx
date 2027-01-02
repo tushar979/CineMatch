@@ -14,6 +14,7 @@ type Theme = 'dark' | 'light'
 const desktopCapsuleLinks: { to: string; label: string; icon: IconName; end?: boolean }[] = [
   { to: '/', label: 'Home', icon: 'home', end: true },
   { to: '/trending', label: 'Trending', icon: 'flame' },
+  { to: '/series', label: 'Series', icon: 'tv' },
   { to: '/for-you', label: 'For You', icon: 'sparkles' },
   { to: '/upcoming', label: 'Upcoming', icon: 'calendar' },
 ]
@@ -36,6 +37,7 @@ const desktopMoreLinks: { to: string; label: string; icon: IconName }[] = [
 
 const mobileMoreLinks: { to: string; label: string; icon: IconName }[] = [
   { to: '/trending', label: 'Trending', icon: 'flame' },
+  { to: '/series', label: 'Series', icon: 'tv' },
   { to: '/upcoming', label: 'Upcoming', icon: 'calendar' },
   { to: '/liked-movies', label: 'Liked Movies', icon: 'heart' },
   { to: '/editors-choice', label: "Editor's Choice", icon: 'star' },

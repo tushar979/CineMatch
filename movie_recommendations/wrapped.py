@@ -11,6 +11,7 @@ from typing import Any
 import requests
 
 from catalog import INDUSTRIES
+from series import compute_series_watch_time_minutes
 
 TMDB_BASE = "https://api.themoviedb.org/3"
 TMDB_PROFILE_IMG = "https://image.tmdb.org/t/p/w185"
@@ -293,10 +294,16 @@ def build_wrapped(
             ind_label = LANG_TO_INDUSTRY.get(lang) or EXTRA_LANGUAGE_NAMES.get(lang) or lang.upper()
             industry_counts[ind_label] += 1
 
-        runtime = movie.get("runtime") or (extra or {}).get("runtime")
-        if mid in watched_or_liked_ids and isinstance(runtime, (int, float)) and runtime > 0:
-            total_runtime_minutes += int(runtime)
-            runtime_movie_count += 1
+        if str(movie.get("media_type") or "").lower() == "tv":
+            series_minutes = compute_series_watch_time_minutes(movie) if mid in watched_or_liked_ids else None
+            if series_minutes is not None:
+                total_runtime_minutes += series_minutes
+                runtime_movie_count += 1
+        else:
+            runtime = movie.get("runtime") or (extra or {}).get("runtime")
+            if mid in watched_or_liked_ids and isinstance(runtime, (int, float)) and runtime > 0:
+                total_runtime_minutes += int(runtime)
+                runtime_movie_count += 1
 
         if extra:
             seen_actors_in_movie: set[int] = set()
