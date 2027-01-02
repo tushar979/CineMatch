@@ -4,6 +4,7 @@ import { useAppData } from '../api-context'
 import BrandMark from '../components/BrandMark'
 import Icon from '../components/Icon'
 import LeepWrappedModal, { type WrappedData } from '../components/LeepWrappedModal'
+import MovieCard from '../components/MovieCard'
 import { usePageMeta } from '../hooks/usePageMeta'
 import { INDUSTRY_OPTIONS } from '../industries'
 import { getInitials, sanitizeAvatarUrl } from '../supabase'
@@ -485,35 +486,11 @@ export default function AccountPage() {
         ) : (
           <div className="movie-grid">
             {tabMovies.map((movie) => (
-              <article className="movie-card" key={movie.id}>
-                <button
-                  className="movie-card-trigger"
-                  type="button"
-                  onClick={() => openMovie(movie)}
-                  aria-label={`Open ${movie.title} details`}
-                >
-                  <div className="poster-frame is-loaded">
-                    {movie.poster ? (
-                      <img
-                        key={movie.poster}
-                        className="movie-poster"
-                        src={movie.poster}
-                        alt={movie.year ? `Poster for ${movie.title} (${movie.year})` : `Poster for ${movie.title}`}
-                        loading="lazy"
-                        decoding="async"
-                        width="342"
-                        height="513"
-                      />
-                    ) : (
-                      <div className="poster-frame poster-failed"><span>Poster unavailable</span></div>
-                    )}
-                  </div>
-                  <div className="movie-card-copy">
-                    <span className="movie-title-text">{movie.title}</span>
-                    <p className="movie-meta">{movie.year || 'Year unknown'}</p>
-                  </div>
-                </button>
-                <div className="movie-card-upcoming-action">
+              <MovieCard
+                key={movie.id}
+                movie={movie}
+                onOpen={openMovie}
+                footerAction={(
                   <button
                     type="button"
                     className="profile-remove-button"
@@ -521,8 +498,8 @@ export default function AccountPage() {
                   >
                     Remove
                   </button>
-                </div>
-              </article>
+                )}
+              />
             ))}
           </div>
         )}
