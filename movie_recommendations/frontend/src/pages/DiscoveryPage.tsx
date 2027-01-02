@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useAppData } from '../api-context'
 import { readGenreCache } from '../cache/leepDb'
 import { ActorAvatar } from '../components/ActorCard'
 import ByActorBrowse from '../components/ByActorView'
+import ByDescriptionView from '../components/ByDescriptionView'
 import MovieGrid from '../components/MovieGrid'
 import curatedActorsData from '../data/curated_actors.json'
 import { PageSkeleton } from '../components/Skeletons'
@@ -194,7 +195,7 @@ export default function DiscoveryPage({ page }: { page: DiscoveryPageId }) {
   })
   const { request, profile, industry, library, openMovie, forYouStale, clearForYouStale } = useAppData()
   const [items, setItems] = useState<MovieItem[]>([])
-  const [series, setSeries] = useState<MovieItem[]>([])
+  const [series] = useState<MovieItem[]>([])
   const [selectedGenres, setSelectedGenres] = useState<string[]>([])
   const [releaseMonth, setReleaseMonth] = useState('All months')
   const [releaseEra, setReleaseEra] = useState('all')
@@ -208,14 +209,12 @@ export default function DiscoveryPage({ page }: { page: DiscoveryPageId }) {
   const [filterMetadata, setFilterMetadata] = useState<Record<string, MovieFilterMetadata>>({})
   const [filterMetadataError, setFilterMetadataError] = useState('')
   const [query, setQuery] = useState('')
-  const [description, setDescription] = useState('')
-  const [descriptionSearched, setDescriptionSearched] = useState(false)
   const [actor, setActor] = useState<ActorItem | null>(null)
   const [actors, setActors] = useState<ActorItem[]>([])
   const [industryActorsMap, setIndustryActorsMap] = useState<Record<string, ActorItem[]>>({})
   const [actorChipIndustry, setActorChipIndustry] = useState<string>('All')
   const [actorSearching, setActorSearching] = useState(false)
-  const [caption, setCaption] = useState('')
+  const [caption] = useState('')
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
   const [limit, setLimit] = useState(30)
@@ -622,32 +621,6 @@ export default function DiscoveryPage({ page }: { page: DiscoveryPageId }) {
     return () => controller.abort()
   }, [actor, batch, fetchLimit, filterKey, filterQueryParams, industry, limit, maxLimit, page, request, serverFiltersActive])
 
-  async function searchDescription(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    setDescriptionSearched(true)
-    if (!description.trim()) {
-      setError('Write a short description first.')
-      return
-    }
-    setLoading(true)
-    setError('')
-    setCaption('')
-    try {
-      const response = await request<{ items: MovieItem[]; caption: string; series: MovieItem[] }>('/api/search/description', {
-        method: 'POST',
-        body: JSON.stringify({ query: description.trim() }),
-      })
-      setItems(response.items || [])
-      setCaption(response.caption || '')
-      setSeries(response.series || [])
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Description search failed.')
-      setItems([])
-    } finally {
-      setLoading(false)
-    }
-  }
-
   const content = pages[page]
   const upcomingMonths = [...new Set(items.map(({ movie }) =>
     movie.date ? new Date(`${movie.date}T00:00:00`).toLocaleDateString(undefined, { month: 'long', year: 'numeric' }) : 'Unconfirmed',
@@ -655,8 +628,7 @@ export default function DiscoveryPage({ page }: { page: DiscoveryPageId }) {
   const countries = [...new Set(sourceItems.map(({ movie }) => movie.country).filter((value): value is string => Boolean(value)))].sort()
   const languages = [...new Set(sourceItems.map(({ movie }) => movie.lang).filter((value): value is string => Boolean(value)))].sort()
   const years = [...new Set(sourceItems.map(({ movie }) => movie.year).filter((value): value is number => Number.isInteger(value)))].sort((a, b) => b - a)
-  const canShowMovieGrid = (page !== 'by-actor' || Boolean(actor))
-    && (page !== 'by-description' || descriptionSearched)
+  const canShowMovieGrid = page !== 'by-actor' || Boolean(actor)
   const reviewCountsAvailable = sourceItems.some(({ movie }) =>
     activeFilterMetadata[movie.id]?.review_count != null || movie.votes != null,
   )
@@ -832,6 +804,14 @@ export default function DiscoveryPage({ page }: { page: DiscoveryPageId }) {
     && displayedItems.length > 0
     && displayedItems.length < 15
     && (serverExhausted || !serverFiltersActive)
+
+  if (page === 'by-description') {
+    return (
+      <section className="content-page bd-content-page">
+        <ByDescriptionView onOpenMovie={openMovie} />
+      </section>
+    )
+  }
 
   return (
     <section className={`content-page${page === 'by-actor' ? ' ba-content-page' : ''}`}>
@@ -1280,14 +1260,6 @@ export default function DiscoveryPage({ page }: { page: DiscoveryPageId }) {
             setRetryKey((k) => k + 1)
           }}
         />
-      )}
-      {page === 'by-description' && (
-        <form className="description-form" onSubmit={searchDescription}>
-          <label htmlFor="description-query">Your request</label>
-          <textarea id="description-query" value={description} onChange={(event) => setDescription(event.target.value)} maxLength={1000} placeholder="A heist thriller directed by Christopher Nolan" />
-          <button className="primary-link" type="submit" disabled={loading}>{loading ? 'Searching…' : 'Find matching films'}</button>
-          <p className="muted-copy search-scope-note">Search covers all industries</p>
-        </form>
       )}
       {page === 'for-you' && !Object.keys(library.liked).length && !Object.keys(library.watched).length && items.length > 0 && (
         <p className="empty-state">Like a movie or mark it watched to personalize these popular picks.</p>
