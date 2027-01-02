@@ -140,7 +140,10 @@ export default function LeepWrappedModal({
   const [index, setIndex] = useState(0)
   const [exporting, setExporting] = useState(false)
   const [exportError, setExportError] = useState('')
+  const [hasTapped, setHasTapped] = useState(false)
+  const [paused, setPaused] = useState(false)
   const touchStartX = useRef<number | null>(null)
+  const longPressTimer = useRef<number | null>(null)
   const exportCardRef = useRef<HTMLDivElement>(null)
 
   const canShareFiles = useMemo(() => {
@@ -488,18 +491,30 @@ export default function LeepWrappedModal({
   const modal = (
     <div className="wrapped-overlay" role="dialog" aria-modal="true" aria-label="Leep Wrapped story viewer">
       <div
-        className={`wrapped-stage ${activeSlide.themeClass}`}
+        className={`wrapped-stage ${activeSlide.themeClass}${paused ? ' is-paused' : ''}`}
+        onPointerDown={() => {
+          longPressTimer.current = window.setTimeout(() => setPaused(true), 260)
+        }}
+        onPointerUp={() => {
+          if (longPressTimer.current !== null) window.clearTimeout(longPressTimer.current)
+          setPaused(false)
+        }}
+        onPointerLeave={() => {
+          if (longPressTimer.current !== null) window.clearTimeout(longPressTimer.current)
+          setPaused(false)
+        }}
         onTouchStart={(event) => { touchStartX.current = event.touches[0]?.clientX ?? null }}
         onTouchEnd={(event) => {
           const startX = touchStartX.current
           const endX = event.changedTouches[0]?.clientX ?? null
           touchStartX.current = null
           if (startX !== null && endX !== null) {
-            if (startX - endX > 45) goNext()
-            else if (endX - startX > 45) goPrev()
+            if (startX - endX > 45) { setHasTapped(true); goNext() }
+            else if (endX - startX > 45) { setHasTapped(true); goPrev() }
           }
         }}
       >
+        <div className="wrapped-ambient-glow" aria-hidden="true" />
         <div className="wrapped-progress-bar" aria-label="Story progress">
           {slides.map((s, i) => (
             <span
@@ -514,13 +529,19 @@ export default function LeepWrappedModal({
         </button>
 
         <div className="wrapped-tap-zones" aria-hidden="true">
-          <button type="button" className="wrapped-tap-left" onClick={goPrev} tabIndex={-1} />
-          <button type="button" className="wrapped-tap-right" onClick={goNext} tabIndex={-1} />
+          <button type="button" className="wrapped-tap-left" onClick={() => { setHasTapped(true); goPrev() }} tabIndex={-1} />
+          <button type="button" className="wrapped-tap-right" onClick={() => { setHasTapped(true); goNext() }} tabIndex={-1} />
         </div>
 
         <div className="wrapped-slide-frame" key={activeSlide.id}>
           {activeSlide.render()}
         </div>
+
+        {!isLastSlide && (
+          <p className={`wrapped-tap-hint${hasTapped ? ' is-hidden' : ''}`} aria-hidden="true">
+            Tap to continue
+          </p>
+        )}
 
         {isLastSlide && (
           <div className="wrapped-export-actions">

@@ -23,13 +23,11 @@ function ProfileCardFront({
   avatarFailed,
   onAvatarError,
   initials,
-  defaultIndustry,
-  preferredIndustries,
   counts,
   editingIndustries,
   onEditIndustries,
-  canChangePassword,
   onFlipWrapped,
+  onSelectTab,
 }: {
   name: string
   username?: string
@@ -39,102 +37,84 @@ function ProfileCardFront({
   avatarFailed: boolean
   onAvatarError: () => void
   initials: string
-  defaultIndustry: string
-  preferredIndustries: string[]
   counts: { liked: number; watched: number; wishlist: number }
   editingIndustries: boolean
   onEditIndustries: () => void
-  canChangePassword: boolean
   onFlipWrapped: () => void
+  onSelectTab: (tab: ProfileTab) => void
 }) {
   return (
-    <div className="profile-card-face profile-card-front">
-      <div className="profile-card-header">
-        <div className="profile-avatar-ring">
+    <div className="profile-card-face profile-card-front pf-card">
+      {/* Cover banner */}
+      <div className="pf-cover" aria-hidden="true">
+        <div className="pf-cover-pattern" />
+      </div>
+
+      {/* Centered overlapping avatar */}
+      <div className="pf-avatar-wrap">
+        <div className="pf-avatar-ring">
           {avatarUrl && !avatarFailed ? (
             <img
-              className="account-avatar-img large-avatar"
+              className="pf-avatar-img"
               src={avatarUrl}
               alt={`${name} profile photo`}
+              width={88}
+              height={88}
               referrerPolicy="no-referrer"
               onError={onAvatarError}
             />
           ) : (
-            <span className="account-avatar large-avatar" aria-hidden="true">{initials}</span>
+            <span className="pf-avatar-fallback" aria-hidden="true">{initials}</span>
           )}
         </div>
-        <div className="profile-identity-copy">
-          <div className="profile-name-row">
-            <h2>{name}</h2>
-            <span className="profile-role-badge">{role === 'admin' ? 'Administrator' : 'Member'}</span>
-          </div>
-          <p className="profile-email-line">
-            {username ? `@${username} · ` : ''}
-            <span>{email || 'Signed in with your Leep account.'}</span>
-          </p>
+      </div>
+
+      {/* Identity (each item shown ONCE) */}
+      <div className="pf-identity">
+        <div className="pf-name-row">
+          <h1 className="pf-name">{name}</h1>
+          <span className="pf-role-pill">{role === 'admin' ? 'ADMIN' : 'MEMBER'}</span>
         </div>
+        {username && <p className="pf-username">@{username}</p>}
+        {email && <p className="pf-email" title={email}>{email}</p>}
+      </div>
+
+      {/* Two equal action buttons */}
+      <div className="pf-action-row">
         <button
           type="button"
-          className="profile-wrapped-flip-btn"
+          className="pf-btn pf-btn-primary"
           onClick={onFlipWrapped}
-          aria-label="Flip card to view Leep Wrapped"
+          aria-label="Open Leep Wrapped"
         >
-          <Icon name="sparkles" size={16} />
+          <Icon name="sparkles" size={18} />
           <span>Wrapped</span>
+        </button>
+        <button
+          type="button"
+          className="pf-btn pf-btn-secondary"
+          onClick={onEditIndustries}
+          aria-expanded={editingIndustries}
+        >
+          <Icon name="sliders" size={17} />
+          <span>{editingIndustries ? 'Close editor' : 'Edit industries'}</span>
         </button>
       </div>
 
-      <div className="profile-stats-row" aria-label="Library stats">
-        <div className="profile-stat-pill">
+      {/* Interactive 3-card stats row */}
+      <div className="pf-stats-row" role="group" aria-label="Library stats">
+        <button type="button" className="pf-stat-card" onClick={() => onSelectTab('liked')}>
           <strong>{counts.liked}</strong>
           <span>Liked</span>
-        </div>
-        <div className="profile-stat-pill">
+        </button>
+        <button type="button" className="pf-stat-card" onClick={() => onSelectTab('watched')}>
           <strong>{counts.watched}</strong>
           <span>Watched</span>
-        </div>
-        <div className="profile-stat-pill">
+        </button>
+        <button type="button" className="pf-stat-card" onClick={() => onSelectTab('wishlist')}>
           <strong>{counts.wishlist}</strong>
           <span>Wishlist</span>
-        </div>
-      </div>
-
-      <div className="profile-info-grid">
-        <div className="profile-detail-block">
-          <span className="profile-field-label">Email</span>
-          <strong className="profile-detail-value">{email || 'Unavailable'}</strong>
-        </div>
-        <div className="profile-detail-block">
-          <span className="profile-field-label">Default industry</span>
-          <div className="profile-chip-row">
-            <span className="profile-industry-chip is-default">
-              {defaultIndustry === 'All' && preferredIndustries.length > 0 ? 'All preferred' : defaultIndustry}
-            </span>
-          </div>
-        </div>
-        <div className="profile-detail-block profile-detail-span">
-          <span className="profile-field-label">Preferred industries</span>
-          {preferredIndustries.length > 0 ? (
-            <div className="profile-chip-row">
-              {preferredIndustries.map((item) => (
-                <span key={item} className="profile-industry-chip">{item}</span>
-              ))}
-            </div>
-          ) : (
-            <div className="profile-empty-industries">
-              <span>No industries selected yet</span>
-            </div>
-          )}
-          <button type="button" className="secondary-button profile-edit-industries-button" onClick={onEditIndustries}>
-            {editingIndustries ? 'Close industries editor' : 'Edit industries'}
-          </button>
-        </div>
-      </div>
-
-      <div className="profile-card-actions">
-        {canChangePassword && (
-          <Link className="secondary-button" to="/reset-password">Change password</Link>
-        )}
+        </button>
       </div>
     </div>
   )
@@ -155,72 +135,101 @@ function ProfileCardBack({
   onFlipBack: () => void
   onOpenWrapped: () => void
 }) {
+  const topPerson = wrappedData?.favourite_actor || wrappedData?.favourite_director || null
+  const topPersonLabel = wrappedData?.favourite_actor ? 'TOP ACTOR' : 'TOP DIRECTOR'
+
   return (
-    <div className="profile-card-face profile-card-back">
-      <div className="profile-back-top">
-        <div className="profile-back-brand">
+    <div className="profile-card-face profile-card-back pwb-card">
+      <div className="pwb-film-edges" aria-hidden="true" />
+      <div className="pwb-top-row">
+        <div className="pwb-brand">
           <BrandMark />
-          <span className="wrapped-arcade-label">LEEP WRAPPED</span>
+          <span className="wrapped-arcade-label pwb-arcade">LEEP WRAPPED</span>
         </div>
-        <button type="button" className="quiet-outline-button" onClick={onFlipBack} aria-label="Flip card back to your profile details">
+        <button
+          type="button"
+          className="pwb-back-btn"
+          onClick={onFlipBack}
+          aria-label="Flip card back to your profile details"
+        >
           View profile card
         </button>
       </div>
 
-      <div className="profile-back-body">
-        <h2>{name}&apos;s Year in Film</h2>
+      <div className="pwb-body">
         {wrappedLoading ? (
-          <div className="wrapped-back-skeleton" aria-label="Loading your Wrapped stats">
+          <div className="pwb-loading" aria-label="Loading your Wrapped stats">
             <div className="skeleton-line" />
             <div className="skeleton-line short" />
           </div>
         ) : wrappedError ? (
           <p className="error-message" role="alert">{wrappedError}</p>
         ) : wrappedData && !wrappedData.unlocked ? (
-          <p className="muted-copy">
-            {wrappedData.message || 'Like or watch a few movies to unlock your Wrapped.'}
-          </p>
+          <div className="pwb-locked">
+            <h2 className="pwb-title">{name}&apos;s Year in Film</h2>
+            <p className="pwb-subtitle">
+              {wrappedData.message || 'Like or watch a few movies to unlock your Wrapped.'}
+            </p>
+          </div>
         ) : wrappedData ? (
           <>
-            <div className="wrapped-back-preview">
-              <div className="wrapped-preview-chip">
-                <span>Top Genre</span>
-                <strong>{wrappedData.top_genre?.name || 'Mixed'}</strong>
+            <div className="pwb-hero-row">
+              <div className="pwb-hero-copy">
+                <h2 className="pwb-title">{name}&apos;s Year in Film</h2>
+                <p className="pwb-subtitle">
+                  Built from {wrappedData.unique_count} {wrappedData.unique_count === 1 ? 'movie' : 'movies'} you watched and liked
+                </p>
               </div>
-              <div className="wrapped-preview-chip">
-                <span>Movies</span>
-                <strong>{wrappedData.unique_count}</strong>
-              </div>
-              <div className="wrapped-preview-chip">
-                <span>Watch Time</span>
-                <strong>{wrappedData.total_watch_time?.formatted || '—'}</strong>
-              </div>
-              {wrappedData.favourite_actor && (
-                <div className="wrapped-preview-chip">
-                  <span>Top Actor</span>
-                  <div className="wrapped-preview-actor-row">
-                    <div className="wrapped-preview-actor" aria-hidden="true">
-                      {wrappedData.favourite_actor.photo ? (
-                        <img
-                          src={wrappedData.favourite_actor.photo}
-                          alt=""
-                          referrerPolicy="no-referrer"
-                        />
-                      ) : (
-                        <span>{wrappedData.favourite_actor.name.slice(0, 2).toUpperCase()}</span>
-                      )}
-                    </div>
-                    <strong>{wrappedData.favourite_actor.name}</strong>
+              {topPerson && (
+                <div className="pwb-top-person">
+                  <div className="pwb-person-ring">
+                    {topPerson.photo ? (
+                      <img src={topPerson.photo} alt={topPerson.name} referrerPolicy="no-referrer" />
+                    ) : (
+                      <span>{topPerson.name.slice(0, 2).toUpperCase()}</span>
+                    )}
                   </div>
+                  <span className="pwb-person-label">{topPersonLabel}</span>
+                  <strong className="pwb-person-name">{topPerson.name}</strong>
                 </div>
               )}
             </div>
-            <button type="button" className="primary-link wrapped-open-btn" onClick={onOpenWrapped}>
-              Open my Wrapped
-            </button>
+
+            <div className="pwb-stats-grid">
+              <div className="pwb-stat-tile">
+                <span className="pwb-tile-label"><Icon name="flame" size={12} /> TOP GENRE</span>
+                <strong className="pwb-tile-value">{wrappedData.top_genre?.name || 'Mixed'}</strong>
+              </div>
+              <div className="pwb-stat-tile">
+                <span className="pwb-tile-label"><Icon name="star" size={12} /> MOVIES</span>
+                <strong className="pwb-tile-value pwb-num">{wrappedData.unique_count}</strong>
+              </div>
+              {wrappedData.total_watch_time && (
+                <div className="pwb-stat-tile">
+                  <span className="pwb-tile-label"><Icon name="calendar" size={12} /> WATCH TIME</span>
+                  <strong className="pwb-tile-value pwb-num">{wrappedData.total_watch_time.formatted}</strong>
+                  {wrappedData.total_watch_time.days_text && (
+                    <small className="pwb-tile-sub">{wrappedData.total_watch_time.days_text}</small>
+                  )}
+                </div>
+              )}
+              {wrappedData.favourite_director && (
+                <div className="pwb-stat-tile">
+                  <span className="pwb-tile-label"><Icon name="gem" size={12} /> TOP DIRECTOR</span>
+                  <strong className="pwb-tile-value">{wrappedData.favourite_director.name}</strong>
+                </div>
+              )}
+            </div>
+
+            <div className="pwb-cta-row">
+              <button type="button" className="pwb-open-btn" onClick={onOpenWrapped}>
+                <Icon name="sparkles" size={18} />
+                <span>Open my Wrapped</span>
+              </button>
+            </div>
           </>
         ) : (
-          <p className="muted-copy">Preparing your Leep Wrapped…</p>
+          <p className="pwb-subtitle">Preparing your Leep Wrapped…</p>
         )}
       </div>
     </div>
@@ -237,6 +246,9 @@ export default function AccountPage() {
   const [wrappedLoading, setWrappedLoading] = useState(false)
   const [wrappedError, setWrappedError] = useState('')
   const [editingIndustries, setEditingIndustries] = useState(false)
+  const [prefsOpen, setPrefsOpen] = useState(() => (
+    typeof window !== 'undefined' ? window.innerWidth > 768 : true
+  ))
   const [preferredIndustries, setPreferredIndustries] = useState<string[]>(
     () => profile?.profile?.preferred_industries || [],
   )
@@ -364,18 +376,27 @@ export default function AccountPage() {
     }
   }
 
+  const savedDefaultIndustry = profile?.profile?.default_industry || 'All'
+  const savedPreferredIndustries = profile?.profile?.preferred_industries || []
+  const tabOrder: ProfileTab[] = ['wishlist', 'liked', 'watched']
+  const activeTabIndex = tabOrder.indexOf(activeTab)
+
+  const handleSelectStatTab = (tab: ProfileTab) => {
+    setActiveTab(tab)
+    const section = document.getElementById('profile-library-section')
+    section?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }
+
   return (
-    <section className="account-page content-page">
-      <header className="page-heading">
-        <p className="eyebrow">YOUR LEEP PROFILE</p>
-        <h1>{name}</h1>
-        <p>Manage your details, preferences, and saved movie lists.</p>
+    <section className="account-page content-page pf-page">
+      <header className="pf-page-header">
+        <p className="eyebrow pf-eyebrow">YOUR LEEP PROFILE</p>
         {profileReconnecting && (
-          <p className="muted-copy" role="status">Reconnecting...</p>
+          <p className="muted-copy pf-reconnecting" role="status">Reconnecting...</p>
         )}
       </header>
 
-      <div className={`profile-card-scene${flipped ? ' is-flipped' : ''}`}>
+      <div className={`profile-card-scene pf-card-scene${flipped ? ' is-flipped' : ''}`}>
         <div className="profile-card-inner">
           <ProfileCardFront
             name={name}
@@ -386,8 +407,6 @@ export default function AccountPage() {
             avatarFailed={avatarFailed}
             onAvatarError={() => setAvatarFailed(true)}
             initials={initials}
-            defaultIndustry={profile?.profile?.default_industry || 'All'}
-            preferredIndustries={profile?.profile?.preferred_industries || []}
             counts={{
               liked: Object.keys(library.liked).length,
               watched: Object.keys(library.watched).length,
@@ -395,12 +414,13 @@ export default function AccountPage() {
             }}
             editingIndustries={editingIndustries}
             onEditIndustries={() => {
-              setPreferredIndustries(profile?.profile?.preferred_industries || [])
-              setDefaultIndustry(profile?.profile?.default_industry || 'All')
+              setPreferredIndustries(savedPreferredIndustries)
+              setDefaultIndustry(savedDefaultIndustry)
+              setPrefsOpen(true)
               setEditingIndustries((open) => !open)
             }}
-            canChangePassword={canChangePassword}
             onFlipWrapped={() => setFlipped(true)}
+            onSelectTab={handleSelectStatTab}
           />
           <ProfileCardBack
             name={name}
@@ -412,6 +432,69 @@ export default function AccountPage() {
           />
         </div>
       </div>
+
+      {/* Collapsible Preferences section */}
+      <section className="pf-prefs-card" aria-label="Preferences">
+        <button
+          type="button"
+          className="pf-prefs-toggle"
+          aria-expanded={prefsOpen}
+          onClick={() => setPrefsOpen((open) => !open)}
+        >
+          <span className="pf-prefs-heading">
+            <Icon name="sliders" size={17} />
+            <span>Preferences</span>
+          </span>
+          <Icon name="chevron-down" size={18} className={`pf-chevron${prefsOpen ? ' is-open' : ''}`} />
+        </button>
+
+        {prefsOpen && (
+          <div className="pf-prefs-body">
+            <div className="pf-pref-block">
+              <span className="pf-field-label">Default industry</span>
+              <span className="pf-industry-chip is-default">
+                {savedDefaultIndustry === 'All' && savedPreferredIndustries.length > 0 ? 'All preferred' : savedDefaultIndustry}
+              </span>
+            </div>
+
+            <div className="pf-pref-block">
+              <span className="pf-field-label">Preferred industries</span>
+              {savedPreferredIndustries.length > 0 ? (
+                <div className="pf-chip-row">
+                  {savedPreferredIndustries.map((item) => {
+                    const isDefault = item === savedDefaultIndustry
+                    return (
+                      <span key={item} className={`pf-industry-chip${isDefault ? ' is-starred' : ''}`}>
+                        {isDefault && <Icon name="star" size={12} />}
+                        <span>{item}</span>
+                      </span>
+                    )
+                  })}
+                </div>
+              ) : (
+                <p className="muted-copy pf-empty-note">No industries selected yet.</p>
+              )}
+            </div>
+
+            <div className="pf-prefs-actions">
+              <button
+                type="button"
+                className="secondary-button pf-edit-btn"
+                onClick={() => {
+                  setPreferredIndustries(savedPreferredIndustries)
+                  setDefaultIndustry(savedDefaultIndustry)
+                  setEditingIndustries((open) => !open)
+                }}
+              >
+                {editingIndustries ? 'Close industries editor' : 'Edit industries'}
+              </button>
+              {canChangePassword && (
+                <Link className="pf-password-link" to="/reset-password">Change password</Link>
+              )}
+            </div>
+          </div>
+        )}
+      </section>
 
       {wrappedOpen && wrappedData && wrappedData.unlocked && (
         <LeepWrappedModal
@@ -461,9 +544,14 @@ export default function AccountPage() {
         </div>
       )}
 
-      <section className="profile-library-section" aria-label="Your saved movie lists">
-        <div className="profile-tabs" role="tablist" aria-label="Saved movie collections">
-          {(['wishlist', 'liked', 'watched'] as ProfileTab[]).map((tabKey) => {
+      <section id="profile-library-section" className="profile-library-section pf-library-section" aria-label="Your saved movie lists">
+        <div className="pf-segmented-tabs" role="tablist" aria-label="Saved movie collections">
+          <span
+            className="pf-tab-indicator"
+            aria-hidden="true"
+            style={{ transform: `translateX(${activeTabIndex * 100}%)` }}
+          />
+          {tabOrder.map((tabKey) => {
             const count = Object.keys(library[tabMeta[tabKey].collection]).length
             const selected = activeTab === tabKey
             return (
@@ -472,10 +560,11 @@ export default function AccountPage() {
                 type="button"
                 role="tab"
                 aria-selected={selected}
-                className={`profile-tab${selected ? ' active' : ''}`}
+                className={`pf-segmented-tab${selected ? ' is-active' : ''}`}
                 onClick={() => setActiveTab(tabKey)}
               >
-                {tabMeta[tabKey].label} ({count})
+                <span className="pf-tab-label">{tabMeta[tabKey].label}</span>
+                <span className="pf-tab-count">{count}</span>
               </button>
             )
           })}
@@ -484,7 +573,7 @@ export default function AccountPage() {
         {tabMovies.length === 0 ? (
           <p className="empty-state" role="status">{currentTab.empty}</p>
         ) : (
-          <div className="movie-grid">
+          <div className="movie-grid pf-movie-grid">
             {tabMovies.map((movie) => (
               <MovieCard
                 key={movie.id}
@@ -493,7 +582,7 @@ export default function AccountPage() {
                 footerAction={(
                   <button
                     type="button"
-                    className="profile-remove-button"
+                    className="pf-remove-btn"
                     onClick={() => toggleLibrary(currentTab.collection, movie)}
                   >
                     Remove

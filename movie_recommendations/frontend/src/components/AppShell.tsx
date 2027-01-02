@@ -20,7 +20,7 @@ const desktopCapsuleLinks: { to: string; label: string; icon: IconName; end?: bo
 
 const mobileNavLinks: { to: string; label: string; icon: IconName; end?: boolean }[] = [
   { to: '/', label: 'Home', icon: 'home', end: true },
-  { to: '/trending', label: 'Trending', icon: 'flame' },
+  { to: '/by-description', label: 'Describe', icon: 'message-square' },
   { to: '/for-you', label: 'For You', icon: 'sparkles' },
   { to: '/by-actor', label: 'By Actor', icon: 'user' },
 ]
@@ -35,8 +35,8 @@ const desktopMoreLinks: { to: string; label: string; icon: IconName }[] = [
 ]
 
 const mobileMoreLinks: { to: string; label: string; icon: IconName }[] = [
+  { to: '/trending', label: 'Trending', icon: 'flame' },
   { to: '/upcoming', label: 'Upcoming', icon: 'calendar' },
-  { to: '/by-description', label: 'By Description', icon: 'search' },
   { to: '/liked-movies', label: 'Liked Movies', icon: 'heart' },
   { to: '/editors-choice', label: "Editor's Choice", icon: 'star' },
   { to: '/hidden-gems', label: 'Hidden Gems', icon: 'gem' },
