@@ -11,16 +11,31 @@ import type { Profile } from '../types'
 
 type Theme = 'dark' | 'light'
 
-const capsuleLinks: { to: string; label: string; icon: IconName; end?: boolean; desktopOnly?: boolean }[] = [
+const desktopCapsuleLinks: { to: string; label: string; icon: IconName; end?: boolean }[] = [
   { to: '/', label: 'Home', icon: 'home', end: true },
   { to: '/trending', label: 'Trending', icon: 'flame' },
   { to: '/for-you', label: 'For You', icon: 'sparkles' },
-  { to: '/upcoming', label: 'Upcoming', icon: 'calendar', desktopOnly: true },
+  { to: '/upcoming', label: 'Upcoming', icon: 'calendar' },
 ]
 
-const moreLinks: { to: string; label: string; icon: IconName; mobileOnly?: boolean }[] = [
-  { to: '/upcoming', label: 'Upcoming', icon: 'calendar', mobileOnly: true },
+const mobileNavLinks: { to: string; label: string; icon: IconName; end?: boolean }[] = [
+  { to: '/', label: 'Home', icon: 'home', end: true },
+  { to: '/trending', label: 'Trending', icon: 'flame' },
+  { to: '/for-you', label: 'For You', icon: 'sparkles' },
   { to: '/by-actor', label: 'By Actor', icon: 'user' },
+]
+
+const desktopMoreLinks: { to: string; label: string; icon: IconName }[] = [
+  { to: '/by-actor', label: 'By Actor', icon: 'user' },
+  { to: '/by-description', label: 'By Description', icon: 'search' },
+  { to: '/liked-movies', label: 'Liked Movies', icon: 'heart' },
+  { to: '/editors-choice', label: "Editor's Choice", icon: 'star' },
+  { to: '/hidden-gems', label: 'Hidden Gems', icon: 'gem' },
+  { to: '/collection', label: 'Cinematic Vault', icon: 'archive' },
+]
+
+const mobileMoreLinks: { to: string; label: string; icon: IconName }[] = [
+  { to: '/upcoming', label: 'Upcoming', icon: 'calendar' },
   { to: '/by-description', label: 'By Description', icon: 'search' },
   { to: '/liked-movies', label: 'Liked Movies', icon: 'heart' },
   { to: '/editors-choice', label: "Editor's Choice", icon: 'star' },
@@ -83,30 +98,23 @@ function useIsMobile(breakpoint = 768): boolean {
   return isMobile
 }
 
-function CapsuleNavigation({
+function DesktopCapsuleNavigation({
   onActiveClick,
-  theme,
-  toggleTheme,
 }: {
   onActiveClick: () => void
-  theme: Theme
-  toggleTheme: () => void
 }) {
   const { pathname } = useLocation()
   const wrapperRef = useRef<HTMLDivElement>(null)
   const navRef = useRef<HTMLElement>(null)
-  const sheetTouchStartY = useRef<number | null>(null)
   const previousPath = useRef(pathname)
   const [indicator, setIndicator] = useState({ x: 0, width: 0, visible: false })
   const [switching, setSwitching] = useState(false)
   const [moreOpen, setMoreOpen] = useState(false)
-  const isMobile = useIsMobile(768)
-  const isMoreActive = moreLinks.some((item) => item.to === pathname)
+  const isMoreActive = desktopMoreLinks.some((item) => item.to === pathname)
 
   useEffect(() => {
     if (!moreOpen) return
     const handleOutside = (event: MouseEvent) => {
-      if (isMobile) return
       if (wrapperRef.current && !wrapperRef.current.contains(event.target as Node)) {
         setMoreOpen(false)
       }
@@ -120,7 +128,7 @@ function CapsuleNavigation({
       document.removeEventListener('mousedown', handleOutside)
       window.removeEventListener('keydown', handleEscape)
     }
-  }, [isMobile, moreOpen])
+  }, [moreOpen])
 
   useLayoutEffect(() => {
     const nav = navRef.current
@@ -164,7 +172,7 @@ function CapsuleNavigation({
             opacity: indicator.visible ? 1 : 0,
           }}
         />
-        {capsuleLinks.map((item) => (
+        {desktopCapsuleLinks.map((item) => (
           <NavigationLink
             key={item.to}
             {...item}
@@ -181,15 +189,14 @@ function CapsuleNavigation({
           aria-haspopup="menu"
           onClick={() => setMoreOpen((open) => !open)}
         >
-          <span className="nav-icon mobile-more-icon"><Icon name="menu" /></span>
           <span>More</span>
           <Icon name="chevron-down" size={15} className="desktop-more-chevron" />
         </button>
       </nav>
 
-      {moreOpen && !isMobile && (
+      {moreOpen && (
         <div className="dropdown-menu more-menu desktop-more-menu" role="menu" aria-label="More pages">
-          {moreLinks.filter((item) => !item.mobileOnly).map((item) => (
+          {desktopMoreLinks.map((item) => (
             <NavLink
               key={item.to}
               to={item.to}
@@ -209,8 +216,70 @@ function CapsuleNavigation({
           ))}
         </div>
       )}
+    </div>
+  )
+}
 
-      {moreOpen && isMobile && typeof document !== 'undefined' && createPortal(
+function MobileBottomNav({
+  onActiveClick,
+  theme,
+  toggleTheme,
+}: {
+  onActiveClick: () => void
+  theme: Theme
+  toggleTheme: () => void
+}) {
+  const { pathname } = useLocation()
+  const sheetTouchStartY = useRef<number | null>(null)
+  const [moreOpen, setMoreOpen] = useState(false)
+  const isMoreActive = mobileMoreLinks.some((item) => item.to === pathname)
+
+  useEffect(() => {
+    if (!moreOpen) return
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setMoreOpen(false)
+    }
+    window.addEventListener('keydown', handleEscape)
+    return () => window.removeEventListener('keydown', handleEscape)
+  }, [moreOpen])
+
+  return (
+    <>
+      <nav className="mobile-bottom-nav" aria-label="Primary navigation">
+        {mobileNavLinks.map((item) => (
+          <NavLink
+            key={item.to}
+            to={item.to}
+            end={item.end}
+            onMouseEnter={() => preloadRouteChunk(item.to)}
+            onTouchStart={() => preloadRouteChunk(item.to)}
+            onClick={() => {
+              setMoreOpen(false)
+              if (pathname === item.to) onActiveClick()
+            }}
+            className={({ isActive }) => `mobile-bottom-nav-item${isActive ? ' active' : ''}`}
+          >
+            <span className="mobile-bottom-nav-icon">
+              <Icon name={item.icon} size={24} />
+            </span>
+            <span className="mobile-bottom-nav-label">{item.label}</span>
+          </NavLink>
+        ))}
+        <button
+          type="button"
+          className={`mobile-bottom-nav-item${isMoreActive ? ' active' : ''}`}
+          aria-expanded={moreOpen}
+          aria-haspopup="dialog"
+          onClick={() => setMoreOpen((open) => !open)}
+        >
+          <span className="mobile-bottom-nav-icon">
+            <Icon name="menu" size={24} />
+          </span>
+          <span className="mobile-bottom-nav-label">More</span>
+        </button>
+      </nav>
+
+      {moreOpen && typeof document !== 'undefined' && createPortal(
         <div
           className="bottom-sheet-backdrop mobile-more-backdrop"
           role="presentation"
@@ -245,7 +314,7 @@ function CapsuleNavigation({
               </button>
             </div>
             <div className="bottom-sheet-options">
-              {moreLinks.map((item) => (
+              {mobileMoreLinks.map((item) => (
                 <NavLink
                   key={item.to}
                   to={item.to}
@@ -278,7 +347,7 @@ function CapsuleNavigation({
         </div>,
         document.body,
       )}
-    </div>
+    </>
   )
 }
 
@@ -298,6 +367,7 @@ export default function AppShell({
   const rubberBandRef = useRef<HTMLDivElement>(null)
   const industrySheetTouchY = useRef<number | null>(null)
   const location = useLocation()
+  const isMobile = useIsMobile(768)
   const { industry, setIndustry, signOut, pageResetKey, resetActiveSection } = useAppData()
   const accountName = profile.profile?.full_name || profile.name || profile.email || 'Account'
   const isAccountSection = ['/account', '/preferences', '/admin'].includes(location.pathname)
@@ -344,7 +414,7 @@ export default function AppShell({
           <span>Leep</span>
         </Link>
 
-        <CapsuleNavigation onActiveClick={resetActiveSection} theme={theme} toggleTheme={toggleTheme} />
+        {!isMobile && <DesktopCapsuleNavigation onActiveClick={resetActiveSection} />}
 
         <div className="topbar-controls">
           <button
@@ -515,6 +585,10 @@ export default function AppShell({
           <p>Made with &lt;3 by LEEP.</p>
         </footer>
       </div>
+
+      {isMobile && (
+        <MobileBottomNav onActiveClick={resetActiveSection} theme={theme} toggleTheme={toggleTheme} />
+      )}
     </div>
   )
 }

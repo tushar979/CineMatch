@@ -12,7 +12,7 @@ function isIosSafari(): boolean {
 function isEditableOrInnerScroller(target: EventTarget | null): boolean {
   if (!(target instanceof Element)) return false
   if (target.closest('input, textarea, select, [contenteditable="true"]')) return true
-  if (target.closest('.movie-dialog, .bottom-sheet, .movie-rail, .capsule-nav, .cast-rail')) return true
+  if (target.closest('.movie-dialog, .bottom-sheet, .movie-rail, .capsule-nav, .mobile-bottom-nav, .cast-rail')) return true
   return false
 }
 

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import html
 import logging
 import os
@@ -34,6 +35,7 @@ import wrapped as wrapped_module
 from catalog import ALL_INDUSTRIES, INDUSTRIES, Catalog, mixed_picks, normalize_industry
 from db import NAMES, Database, DatabaseError
 from discovery import personal_picks, search_people, series_of
+from http_client import DEFAULT_TIMEOUT, request_with_retry
 from sample_data import MOVIES, UPCOMING
 
 
@@ -379,6 +381,112 @@ app.add_middleware(
 @app.api_route("/health", methods=["GET", "HEAD"])
 def health():
     return {"status": "ok"}
+
+
+def _is_deep_health_authorized(authorization: str | None, health_secret: str | None) -> bool:
+    expected_secret = _env("HEALTH_CHECK_SECRET")
+    if expected_secret and health_secret and hmac.compare_digest(health_secret.strip(), expected_secret):
+        return True
+    if not authorization or not authorization.startswith("Bearer "):
+        return False
+    try:
+        identity = current_identity(authorization)
+    except HTTPException:
+        return False
+    owner_emails = {
+        e.strip().lower()
+        for e in (_env("OWNER_EMAIL") + "," + _env("ADMIN_EMAILS")).split(",")
+        if e.strip()
+    }
+    if identity.email and identity.email.lower() in owner_emails:
+        return True
+    db = _database()
+    if db:
+        try:
+            role = db.sign_in(identity.user_id, identity.email, identity.name)
+            return role == "admin"
+        except RuntimeError:
+            return False
+    return False
+
+
+@app.get("/api/health/deep")
+def health_deep(
+    authorization: str | None = Header(default=None),
+    x_health_secret: str | None = Header(default=None, alias="X-Health-Secret"),
+):
+    if not _is_deep_health_authorized(authorization, x_health_secret):
+        raise HTTPException(status_code=403, detail="Forbidden.")
+
+    checks: dict[str, dict[str, Any]] = {}
+
+    tmdb_key = _env("TMDB_KEY")
+    if not tmdb_key:
+        checks["tmdb"] = {"status": "unconfigured", "reachable": False}
+    else:
+        headers = {"Authorization": f"Bearer {tmdb_key}"} if tmdb_key.startswith("eyJ") else {}
+        params = {} if tmdb_key.startswith("eyJ") else {"api_key": tmdb_key}
+        started = time.monotonic()
+        try:
+            resp = request_with_retry(
+                "TMDB",
+                "GET",
+                catalog_module.TMDB_BASE_URL + "/configuration",
+                endpoint="/configuration",
+                params=params,
+                headers=headers,
+                timeout=DEFAULT_TIMEOUT,
+                retries=0,
+            )
+            checks["tmdb"] = {
+                "status": "ok" if resp.ok else "error",
+                "reachable": resp.ok,
+                "http_status": resp.status_code,
+                "duration_ms": int((time.monotonic() - started) * 1000),
+            }
+        except requests.RequestException as exc:
+            checks["tmdb"] = {
+                "status": "unreachable",
+                "reachable": False,
+                "error_type": type(exc).__name__,
+                "duration_ms": int((time.monotonic() - started) * 1000),
+            }
+
+    supabase_url = _env("SUPABASE_URL").rstrip("/").removesuffix("/rest/v1")
+    supabase_key = _env("SUPABASE_KEY")
+    if not supabase_url or not supabase_key:
+        checks["supabase"] = {"status": "unconfigured", "reachable": False}
+    else:
+        headers = {"apikey": supabase_key}
+        if supabase_key.startswith("eyJ"):
+            headers["Authorization"] = f"Bearer {supabase_key}"
+        started = time.monotonic()
+        try:
+            resp = request_with_retry(
+                "Supabase",
+                "GET",
+                f"{supabase_url}/rest/v1/",
+                endpoint="GET /rest/v1/",
+                headers=headers,
+                timeout=DEFAULT_TIMEOUT,
+                retries=0,
+            )
+            checks["supabase"] = {
+                "status": "ok" if resp.ok else "error",
+                "reachable": resp.ok,
+                "http_status": resp.status_code,
+                "duration_ms": int((time.monotonic() - started) * 1000),
+            }
+        except requests.RequestException as exc:
+            checks["supabase"] = {
+                "status": "unreachable",
+                "reachable": False,
+                "error_type": type(exc).__name__,
+                "duration_ms": int((time.monotonic() - started) * 1000),
+            }
+
+    all_ok = all(item.get("status") == "ok" for item in checks.values())
+    return {"status": "ok" if all_ok else "degraded", "checks": checks}
 
 
 @app.get("/api/homepage/version")
@@ -1043,8 +1151,14 @@ def trending_by_genre(
         with _FILTER_CACHE_LOCK:
             _FILTER_CACHE[cache_key] = (now + FILTER_CACHE_TTL, payload)
         return payload
-    except RuntimeError:
-        raise HTTPException(status_code=502, detail="Trending movies are temporarily unavailable.") from None
+    except RuntimeError as exc:
+        with _FILTER_CACHE_LOCK:
+            stale = _FILTER_CACHE.get(cache_key)
+        if stale is not None:
+            logger.warning("GET /api/trending upstream failed (%s); serving stale cached copy.", exc)
+            return stale[1]
+        logger.warning("GET /api/trending failed with no cached copy (returning 502): %s", exc)
+        raise HTTPException(status_code=502, detail="We couldn't load this right now.") from None
 
 
 _GENRE_CACHE_LOCK = threading.Lock()
@@ -1359,9 +1473,16 @@ def home_section(
             with _FILTER_CACHE_LOCK:
                 _FILTER_CACHE[cache_key] = (now + FILTER_CACHE_TTL, payload)
             return payload
-        except RuntimeError:
-            raise HTTPException(status_code=502, detail="Movie data is temporarily unavailable.") from None
+        except RuntimeError as exc:
+            with _FILTER_CACHE_LOCK:
+                stale = _FILTER_CACHE.get(cache_key)
+            if stale is not None:
+                logger.warning("GET /api/home/%s (filtered) upstream failed (%s); serving stale cached copy.", section, exc)
+                return stale[1]
+            logger.warning("GET /api/home/%s (filtered) failed with no cached copy (returning 502): %s", section, exc)
+            raise HTTPException(status_code=502, detail="We couldn't load this right now.") from None
 
+    section_cache_key = ("home_unfiltered", section, industry, genre, collection, limit, catalog.live)
     try:
         if section == "trending":
             movies = catalog.trending(genre, limit // 20 + 2)[:limit]
@@ -1479,15 +1600,24 @@ def home_section(
         flat = _public_movies([row["movie"] for row in result])
         ratings.prefetch(_env("TMDB_KEY"), _env("OMDB_API_KEY"), flat, wait_for=0.25, db=db)
         rating_map = {movie["id"]: ratings.get(movie) for movie in flat}
-        return {
+        payload = {
             "items": [
                 {**row, "rating": rating_map.get(row["movie"]["id"])}
                 for row in result if row["movie"] in flat
             ],
             "industry": industry,
         }
-    except RuntimeError:
-        raise HTTPException(status_code=502, detail="Movie data is temporarily unavailable.") from None
+        with _FILTER_CACHE_LOCK:
+            _FILTER_CACHE[section_cache_key] = (time.time() + FILTER_CACHE_TTL, payload)
+        return payload
+    except RuntimeError as exc:
+        with _FILTER_CACHE_LOCK:
+            stale = _FILTER_CACHE.get(section_cache_key)
+        if stale is not None:
+            logger.warning("GET /api/home/%s upstream failed (%s); serving stale cached copy.", section, exc)
+            return stale[1]
+        logger.warning("GET /api/home/%s failed with no cached copy (returning 502): %s", section, exc)
+        raise HTTPException(status_code=502, detail="We couldn't load this right now.") from None
 
 
 @app.get("/api/genres")
@@ -1621,6 +1751,11 @@ def description_search(body: DescriptionSearch, identity: Identity = Depends(cur
         raise HTTPException(status_code=502, detail="Description search is temporarily unavailable.") from None
 
 
+_ACTORS_CACHE_LOCK = threading.Lock()
+_ACTORS_CACHE: dict[tuple[str, str, tuple[str, ...]], tuple[float, list[dict[str, Any]]]] = {}
+ACTORS_CACHE_TTL = 1800
+
+
 @app.get("/api/actors")
 def actors(
     q: str = Query(default="", max_length=200),
@@ -1629,28 +1764,44 @@ def actors(
     identity: Identity = Depends(current_identity),
 ):
     query = q.strip()
+    target_industries = [
+        item.strip() for item in industries.split(",")
+        if item.strip() in ALL_INDUSTRIES
+    ]
+    if not query and not target_industries and industry == "All":
+        db = _database()
+        if db:
+            try:
+                profile = db.get_profile(identity.user_id)
+                if profile and profile.get("preferred_industries"):
+                    target_industries = [
+                        item for item in profile["preferred_industries"]
+                        if item in ALL_INDUSTRIES
+                    ]
+            except RuntimeError:
+                pass
+    cache_key = (query.lower(), industry, tuple(target_industries))
+    now = time.time()
+    with _ACTORS_CACHE_LOCK:
+        cached = _ACTORS_CACHE.get(cache_key)
+        if cached and cached[0] > now:
+            return {"items": cached[1]}
     try:
         if query:
-            return {"items": _catalog("All").actors(query)}
-        target_industries = [
-            item.strip() for item in industries.split(",")
-            if item.strip() in ALL_INDUSTRIES
-        ]
-        if not target_industries and industry == "All":
-            db = _database()
-            if db:
-                try:
-                    profile = db.get_profile(identity.user_id)
-                    if profile and profile.get("preferred_industries"):
-                        target_industries = [
-                            item for item in profile["preferred_industries"]
-                            if item in ALL_INDUSTRIES
-                        ]
-                except RuntimeError:
-                    pass
-        return {"items": _catalog(industry).actors("", industries=target_industries or None)}
-    except RuntimeError:
-        raise HTTPException(status_code=502, detail="Actor search is temporarily unavailable.") from None
+            items = _catalog("All").actors(query)
+        else:
+            items = _catalog(industry).actors("", industries=target_industries or None)
+        with _ACTORS_CACHE_LOCK:
+            _ACTORS_CACHE[cache_key] = (now + ACTORS_CACHE_TTL, items)
+        return {"items": items}
+    except RuntimeError as exc:
+        with _ACTORS_CACHE_LOCK:
+            stale = _ACTORS_CACHE.get(cache_key)
+        if stale is not None:
+            logger.warning("GET /api/actors upstream failed (%s); serving stale cached copy.", exc)
+            return {"items": stale[1]}
+        logger.warning("GET /api/actors failed with no cached copy (returning 502): %s", exc)
+        raise HTTPException(status_code=502, detail="We couldn't load this right now.") from None
 
 
 _ACTOR_FILMOGRAPHY_LOCK = threading.Lock()
@@ -1665,7 +1816,13 @@ def _get_full_actor_filmography(catalog: Catalog, actor: dict[str, str]) -> list
         cached = _ACTOR_FILMOGRAPHY_CACHE.get(cache_key)
         if cached and cached[0] > now:
             return cached[1]
-    movies = catalog.full_actor_filmography(actor)
+    try:
+        movies = catalog.full_actor_filmography(actor)
+    except RuntimeError as exc:
+        if cached is not None:
+            logger.warning("Actor %s filmography upstream failed (%s); serving stale cached copy.", actor["id"], exc)
+            return cached[1]
+        raise
     with _ACTOR_FILMOGRAPHY_LOCK:
         _ACTOR_FILMOGRAPHY_CACHE[cache_key] = (now + ACTOR_FILMOGRAPHY_TTL, movies)
     return movies
@@ -1739,8 +1896,8 @@ def actor_movies(
     except HTTPException:
         raise
     except Exception as exc:
-        logger.exception("GET /api/actors/%s/movies failed: %s", actor_id, exc)
-        raise HTTPException(status_code=502, detail="Actor movies are temporarily unavailable.") from None
+        logger.exception("GET /api/actors/%s/movies failed with no cached copy (returning 502): %s", actor_id, exc)
+        raise HTTPException(status_code=502, detail="We couldn't load this right now.") from None
 
 
 class RecommendationRequest(BaseModel):

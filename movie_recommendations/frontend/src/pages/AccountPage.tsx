@@ -227,7 +227,7 @@ function ProfileCardBack({
 }
 
 export default function AccountPage() {
-  const { profile, session, library, toggleLibrary, openMovie, syncError, request, applyUserProfile } = useAppData()
+  const { profile, profileReconnecting, session, library, toggleLibrary, openMovie, syncError, request, applyUserProfile } = useAppData()
   const [activeTab, setActiveTab] = useState<ProfileTab>('wishlist')
   const [avatarFailed, setAvatarFailed] = useState(false)
   const [flipped, setFlipped] = useState(false)
@@ -246,15 +246,20 @@ export default function AccountPage() {
   const [prefMessage, setPrefMessage] = useState('')
   const [prefError, setPrefError] = useState('')
 
-  const name = profile?.profile?.full_name || profile?.name || profile?.email || 'Leep member'
+  const sessionName = (session?.user?.user_metadata?.full_name as string | undefined)
+    || (session?.user?.user_metadata?.name as string | undefined)
+  const resolvedEmail = profile?.email || session?.user?.email || ''
+  const name = profile?.profile?.full_name || profile?.name || sessionName || resolvedEmail || 'Leep member'
   usePageMeta({
     title: 'Your Profile — Leep',
     description: 'Manage your Leep movie library, liked films, watchlist, and Leep Wrapped summary.',
     canonicalPath: '/account',
   })
   const username = profile?.profile?.username
-  const avatarUrl = !avatarFailed ? sanitizeAvatarUrl(profile?.avatar_url || profile?.profile?.avatar_url) : null
-  const initials = getInitials(name, profile?.email)
+  const sessionAvatar = (session?.user?.user_metadata?.avatar_url as string | undefined)
+    || (session?.user?.user_metadata?.picture as string | undefined)
+  const avatarUrl = !avatarFailed ? sanitizeAvatarUrl(profile?.avatar_url || profile?.profile?.avatar_url || sessionAvatar) : null
+  const initials = getInitials(name, resolvedEmail)
   const isGoogleUser = session?.user?.app_metadata?.provider === 'google'
   const canChangePassword = profile?.can_change_password !== false && !isGoogleUser
 
@@ -364,6 +369,9 @@ export default function AccountPage() {
         <p className="eyebrow">YOUR LEEP PROFILE</p>
         <h1>{name}</h1>
         <p>Manage your details, preferences, and saved movie lists.</p>
+        {profileReconnecting && (
+          <p className="muted-copy" role="status">Reconnecting...</p>
+        )}
       </header>
 
       <div className={`profile-card-scene${flipped ? ' is-flipped' : ''}`}>
@@ -371,7 +379,7 @@ export default function AccountPage() {
           <ProfileCardFront
             name={name}
             username={username}
-            email={profile?.email}
+            email={resolvedEmail || undefined}
             role={profile?.role || 'user'}
             avatarUrl={avatarUrl}
             avatarFailed={avatarFailed}

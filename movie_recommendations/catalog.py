@@ -18,7 +18,10 @@ from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 
 import art
+from http_client import DEFAULT_TIMEOUT, request_with_retry
 from sample_data import ACTORS, MOVIES, UPCOMING
+
+TMDB_BASE_URL = "https://api.tmdb.org/3"
 
 IMAGE = "https://image.tmdb.org/t/p/"
 
@@ -157,34 +160,45 @@ def _key_order(key):
 
 
 def _try(key, path, params, attempts, timeout, wait_out_429=True):
-    """One key, a few tries. Returns (data, None) or (None, http status or 0 when the network failed)."""
+    """One key, using the shared HTTP client with retries and safe logging.
+
+    Returns (data, None, None) or (None, http_status_or_0, error_kind).
+    """
     params = dict(params)
     headers = {}
     if key.startswith("eyJ"):  # TMDB's long "read access token"
         headers["Authorization"] = f"Bearer {key}"
     else:
         params["api_key"] = key
-    for attempt in range(attempts):  # some networks drop connections, so try again
-        try:
-            response = requests.get("https://api.tmdb.org/3" + path,
-                                    params=params, headers=headers, timeout=timeout)
-        except requests.RequestException:
-            if attempt < attempts - 1:
-                time.sleep(attempt + 1)
-            continue
-        if response.ok:
-            return response.json(), None
-        if response.status_code == 429 and wait_out_429 and attempt < attempts - 1:
-            time.sleep(min(2 ** attempt, 4))  # a short rate-limit pause is worth waiting out
-            continue
-        return None, response.status_code
-    return None, 0
+    retries = max(0, (attempts or 1) - 1)
+    retry_statuses = frozenset({429, 500, 502, 503, 504}) if wait_out_429 else frozenset({500, 502, 503, 504})
+    effective_timeout = timeout if isinstance(timeout, tuple) else DEFAULT_TIMEOUT
+    try:
+        response = request_with_retry(
+            "TMDB",
+            "GET",
+            TMDB_BASE_URL + path,
+            endpoint=path,
+            params=params,
+            headers=headers,
+            timeout=effective_timeout,
+            retries=retries,
+            retry_statuses=retry_statuses,
+        )
+    except requests.Timeout as exc:
+        return None, 0, f"timeout ({type(exc).__name__})"
+    except requests.RequestException as exc:
+        return None, 0, f"unreachable ({type(exc).__name__})"
+    if response.ok:
+        return response.json(), None, None
+    return None, response.status_code, f"http_{response.status_code}"
 
 
-def _request(key, path, params, attempts=3, timeout=15):
+def _request(key, path, params, attempts=3, timeout=DEFAULT_TIMEOUT):
     status = 0
+    error_kind = None
     for candidate in _key_order(key):
-        data, status = _try(candidate, path, params, attempts, timeout, wait_out_429=len(_key_order(key)) == 1)
+        data, status, error_kind = _try(candidate, path, params, attempts, timeout, wait_out_429=len(_key_order(key)) == 1)
         if status is None:
             return data
         if status == 0 or len(_key_order(key)) == 1 or not (status in (401, 403, 429) or status >= 500):
@@ -194,9 +208,11 @@ def _request(key, path, params, attempts=3, timeout=15):
         # Only the status is logged, never the key or the address.
         print(f"TMDB {path.split('/')[1]} failed with {status}; trying the other key")
     if status:
-        raise RuntimeError(f"TMDB returned error {status}. Check your API key.")
+        raise RuntimeError(f"TMDB returned error {status} on {path}. Check your API key.")
     # The original error contains the URL, which includes the key.
-    raise RuntimeError("Could not connect to TMDB. Check your internet connection.")
+    if error_kind and error_kind.startswith("timeout"):
+        raise RuntimeError(f"TMDB timed out on {path} ({error_kind}).")
+    raise RuntimeError(f"TMDB is unreachable on {path} ({error_kind or 'network error'}).")
 
 
 @st.cache_data(ttl=900, show_spinner=False)

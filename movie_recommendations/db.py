@@ -4,6 +4,8 @@ from datetime import datetime, timedelta, timezone
 
 import requests
 
+from http_client import DEFAULT_TIMEOUT, request_with_retry
+
 NAMES = ("liked", "watched", "reminders")
 FLAGS = {"watched": "watched", "reminders": "reminder"}  # list name -> column in user_watchlists
 
@@ -32,14 +34,24 @@ class Database:
         headers = {**self.headers, **({"Prefer": prefer} if prefer else {})}
         if time.time() < Database._down_until:
             raise RuntimeError("database unavailable")
+        retries = 2 if method.upper() == "GET" else 1
         try:
-            reply = requests.request(method, self.url + table, headers=headers, params=params,
-                                     json=rows, timeout=(5, 10))
+            reply = request_with_retry(
+                "Supabase",
+                method,
+                self.url + table,
+                endpoint=f"{method.upper()} {table}",
+                headers=headers,
+                params=params,
+                json=rows,
+                timeout=DEFAULT_TIMEOUT,
+                retries=retries,
+            )
             reply.raise_for_status()
             return reply.json() if reply.content else []
         except (requests.Timeout, requests.ConnectionError) as error:
-            Database._down_until = time.time() + 30
-            print(f"Database {method} {table} failed: {type(error).__name__} (pausing database calls for 30 seconds)")
+            Database._down_until = time.time() + 15
+            print(f"Database {method} {table} failed: {type(error).__name__} (pausing database calls for 15 seconds)")
             raise RuntimeError("database unavailable") from None
         except (requests.RequestException, ValueError) as error:
             resp = getattr(error, "response", None)

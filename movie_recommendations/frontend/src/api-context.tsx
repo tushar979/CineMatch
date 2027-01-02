@@ -13,6 +13,7 @@ type AppData = {
   signOut: () => Promise<void>
   profile: Profile | null
   profileLoading: boolean
+  profileReconnecting: boolean
   profileError: string
   syncError: string
   library: Library
@@ -57,6 +58,72 @@ function writeDeviceLikes(accountId: string, liked: Library['liked']): boolean {
   }
 }
 
+function readCachedProfile(accountId: string): Profile | null {
+  if (!accountId) return null
+  try {
+    const raw = localStorage.getItem(`leep-profile:${accountId}`)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Profile
+    if (!parsed || typeof parsed !== 'object') return null
+    return parsed
+  } catch {
+    return null
+  }
+}
+
+function writeCachedProfile(accountId: string, profile: Profile): void {
+  if (!accountId) return
+  try {
+    localStorage.setItem(`leep-profile:${accountId}`, JSON.stringify(profile))
+  } catch {
+    /* Ignore storage quota errors */
+  }
+}
+
+function buildSessionFallbackProfile(session: Session, cached: Profile | null): Profile {
+  const user = session.user
+  const metaName = (user?.user_metadata?.full_name as string | undefined)
+    || (user?.user_metadata?.name as string | undefined)
+  const googleAvatar = sanitizeAvatarUrl(
+    (user?.user_metadata?.avatar_url as string | undefined)
+    || (user?.user_metadata?.picture as string | undefined),
+  )
+  return {
+    ...(cached || {
+      id: user?.id || '',
+      role: 'user',
+      storage_enabled: false,
+      can_change_password: user?.app_metadata?.provider !== 'google',
+      library: emptyLibrary(),
+      industries: ['All'],
+    }),
+    id: cached?.id || user?.id || '',
+    name: cached?.name || metaName || user?.email || undefined,
+    email: cached?.email || user?.email || undefined,
+    avatar_url: sanitizeAvatarUrl(cached?.avatar_url || cached?.profile?.avatar_url) || googleAvatar || undefined,
+  }
+}
+
+const FRIENDLY_LOAD_ERROR = "We couldn't load this right now."
+
+function waitWithSignal(ms: number, signal?: AbortSignal | null): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException('Aborted', 'AbortError'))
+      return
+    }
+    const timer = window.setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    const onAbort = () => {
+      window.clearTimeout(timer)
+      reject(new DOMException('Aborted', 'AbortError'))
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
 export function AppDataProvider({
   children,
   session,
@@ -70,6 +137,7 @@ export function AppDataProvider({
 }) {
   const [profile, setProfile] = useState<Profile | null>(null)
   const [profileLoading, setProfileLoading] = useState(Boolean(session))
+  const [profileReconnecting, setProfileReconnecting] = useState(false)
   const [profileError, setProfileError] = useState('')
   const [syncError, setSyncError] = useState('')
   const [library, setLibrary] = useState<Library>(emptyLibrary)
@@ -98,10 +166,38 @@ export function AppDataProvider({
     if (init.body && !(init.body instanceof FormData) && !headers.has('Content-Type')) {
       headers.set('Content-Type', 'application/json')
     }
-    const response = await fetch(`${apiBase}${path}`, { ...init, headers })
+    const method = (init.method || 'GET').toUpperCase()
+    const canAutoRetry = method === 'GET'
+    const execute = async (): Promise<Response> => fetch(`${apiBase}${path}`, { ...init, headers })
+
+    let response: Response
+    try {
+      response = await execute()
+      if (canAutoRetry && response.status >= 500) {
+        await waitWithSignal(2000, init.signal)
+        response = await execute()
+      }
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') throw error
+      if (canAutoRetry) {
+        await waitWithSignal(2000, init.signal)
+        try {
+          response = await execute()
+        } catch (retryError) {
+          if (retryError instanceof DOMException && retryError.name === 'AbortError') throw retryError
+          throw new Error(FRIENDLY_LOAD_ERROR)
+        }
+      } else {
+        throw new Error(FRIENDLY_LOAD_ERROR)
+      }
+    }
+
     const data = await response.json().catch(() => ({}))
     if (!response.ok) {
-      const message = typeof data.detail === 'string' ? data.detail : `Request failed (${response.status}).`
+      if (response.status >= 500) {
+        throw new Error(FRIENDLY_LOAD_ERROR)
+      }
+      const message = typeof data.detail === 'string' ? data.detail : FRIENDLY_LOAD_ERROR
       throw new Error(message)
     }
     return data as never
@@ -111,71 +207,98 @@ export function AppDataProvider({
     if (!session?.access_token) {
       setProfile(null)
       setProfileLoading(false)
+      setProfileReconnecting(false)
       setLibrary(emptyLibrary())
       setLibraryReady(false)
       return
     }
     let active = true
+    let retryTimer: number | undefined
+    let retryAttempt = 0
+    const maxBgRetries = 3
+    const retryDelays = [2000, 5000, 15000]
     const sessionUserId = session.user?.id || ''
+    const cachedProfile = readCachedProfile(sessionUserId)
+    if (cachedProfile) {
+      setProfile(cachedProfile)
+    }
     const initialLikes = readDeviceLikes(sessionUserId)
     setLibrary((current) => ({ ...current, liked: initialLikes }))
-    setProfileLoading(true)
+    setProfileLoading(!cachedProfile)
     setProfileError('')
     const googleAvatar = sanitizeAvatarUrl(
       (session.user?.user_metadata?.avatar_url as string | undefined)
       || (session.user?.user_metadata?.picture as string | undefined),
     )
 
-    request<Profile>('/api/me')
-      .then((result) => {
-        if (!active) return
-        const resolvedAvatar = sanitizeAvatarUrl(result.avatar_url || result.profile?.avatar_url) || googleAvatar
-        const mergedProfile: Profile = {
-          ...result,
-          avatar_url: resolvedAvatar,
-        }
-        setProfile(mergedProfile)
-        if (result.storage_warning) setSyncError(result.storage_warning)
-        if (result.profile?.default_industry) {
-          const allowed = new Set(['All', ...(result.profile.preferred_industries || [])])
-          const nextDefault = result.profile.preferred_industries?.length && !allowed.has(result.profile.default_industry)
-            ? 'All'
-            : result.profile.default_industry
-          setIndustryState(nextDefault)
-          try { localStorage.setItem('leep-industry', nextDefault) } catch { /* Ignore */ }
-        }
-        const remote = result.library || emptyLibrary()
-        if (result.storage_enabled) {
-          setLibrary(remote)
-          lastSavedLibraryRef.current = remote
-        } else {
-          try {
-            const local = localStorage.getItem(`leep-library:${result.id}`)
-            const resolved = local ? { ...emptyLibrary(), ...JSON.parse(local) } : remote
-            setLibrary(resolved)
-            lastSavedLibraryRef.current = resolved
-          } catch {
+    const loadProfile = () => {
+      request<Profile>('/api/me')
+        .then((result) => {
+          if (!active) return
+          const resolvedAvatar = sanitizeAvatarUrl(result.avatar_url || result.profile?.avatar_url) || googleAvatar
+          const mergedProfile: Profile = {
+            ...result,
+            avatar_url: resolvedAvatar,
+          }
+          setProfile(mergedProfile)
+          writeCachedProfile(sessionUserId, mergedProfile)
+          setProfileReconnecting(false)
+          setProfileError('')
+          if (result.storage_warning) setSyncError(result.storage_warning)
+          if (result.profile?.default_industry) {
+            const allowed = new Set(['All', ...(result.profile.preferred_industries || [])])
+            const nextDefault = result.profile.preferred_industries?.length && !allowed.has(result.profile.default_industry)
+              ? 'All'
+              : result.profile.default_industry
+            setIndustryState(nextDefault)
+            try { localStorage.setItem('leep-industry', nextDefault) } catch { /* Ignore */ }
+          }
+          const remote = result.library || emptyLibrary()
+          if (result.storage_enabled) {
             setLibrary(remote)
             lastSavedLibraryRef.current = remote
+          } else {
+            try {
+              const local = localStorage.getItem(`leep-library:${result.id}`)
+              const resolved = local ? { ...emptyLibrary(), ...JSON.parse(local) } : remote
+              setLibrary(resolved)
+              lastSavedLibraryRef.current = resolved
+            } catch {
+              setLibrary(remote)
+              lastSavedLibraryRef.current = remote
+            }
           }
-        }
-        setLibraryReady(true)
+          setLibraryReady(true)
 
-        // Refresh Google avatar_url in profiles on each Google login when available.
-        if (googleAvatar && result.storage_enabled && result.profile && result.profile.avatar_url !== googleAvatar) {
-          void request<{ profile: UserProfile | null }>('/api/preferences', {
-            method: 'PUT',
-            body: JSON.stringify({ avatar_url: googleAvatar }),
-          }).catch(() => { /* Non-fatal avatar refresh */ })
-        }
-      })
-      .catch((error: unknown) => {
-        if (active) setProfileError(error instanceof Error ? error.message : 'Account details could not be loaded.')
-      })
-      .finally(() => {
-        if (active) setProfileLoading(false)
-      })
-    return () => { active = false }
+          // Refresh Google avatar_url in profiles on each Google login when available.
+          if (googleAvatar && result.storage_enabled && result.profile && result.profile.avatar_url !== googleAvatar) {
+            void request<{ profile: UserProfile | null }>('/api/preferences', {
+              method: 'PUT',
+              body: JSON.stringify({ avatar_url: googleAvatar }),
+            }).catch(() => { /* Non-fatal avatar refresh */ })
+          }
+        })
+        .catch(() => {
+          if (!active) return
+          setProfile((current) => buildSessionFallbackProfile(session, current || cachedProfile))
+          setProfileReconnecting(true)
+          setProfileError('')
+          if (retryAttempt < maxBgRetries) {
+            const delay = retryDelays[Math.min(retryAttempt, retryDelays.length - 1)]
+            retryAttempt += 1
+            retryTimer = window.setTimeout(loadProfile, delay)
+          }
+        })
+        .finally(() => {
+          if (active) setProfileLoading(false)
+        })
+    }
+
+    loadProfile()
+    return () => {
+      active = false
+      if (retryTimer !== undefined) window.clearTimeout(retryTimer)
+    }
   }, [request, session?.access_token, session?.user?.id, session?.user?.user_metadata?.avatar_url, session?.user?.user_metadata?.picture])
 
   useEffect(() => {
@@ -287,10 +410,10 @@ export function AppDataProvider({
   const openMovie = useCallback((movie: Movie) => setSelectedMovie(movie), [])
 
   const value = useMemo(() => ({
-    request, session, authLoading, signOut, profile, profileLoading, profileError, syncError,
+    request, session, authLoading, signOut, profile, profileLoading, profileReconnecting, profileError, syncError,
     library, toggleLibrary, openMovie, industry, setIndustry, applyUserProfile, forYouStale, clearForYouStale,
     pageResetKey, resetActiveSection,
-  }), [request, session, authLoading, signOut, profile, profileLoading, profileError, syncError, library, toggleLibrary, openMovie, industry, setIndustry, applyUserProfile, forYouStale, clearForYouStale, pageResetKey, resetActiveSection])
+  }), [request, session, authLoading, signOut, profile, profileLoading, profileReconnecting, profileError, syncError, library, toggleLibrary, openMovie, industry, setIndustry, applyUserProfile, forYouStale, clearForYouStale, pageResetKey, resetActiveSection])
 
   return (
     <AppDataContext.Provider value={value}>

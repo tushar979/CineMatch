@@ -1,4 +1,4 @@
-.app-shell {
+ .app-shell {
   min-height: 100vh;
   background: var(--lp-bg);
   color: var(--lp-text);
@@ -1919,72 +1919,107 @@
     display: none;
   }
 
-  .topbar .capsule-wrapper {
+  .mobile-bottom-nav {
     position: fixed;
     left: 0;
     right: 0;
     bottom: 0;
-    z-index: 60;
-    max-width: 100vw;
-    display: block;
-  }
-
-  .topbar .capsule-nav {
+    z-index: 90;
     display: grid;
     grid-template-columns: repeat(5, minmax(0, 1fr));
+    align-items: stretch;
     width: 100%;
-    max-width: 100%;
-    gap: 2px;
-    padding: 6px 8px calc(6px + env(safe-area-inset-bottom));
-    border: 0;
-    border-top: 1px solid color-mix(in srgb, var(--lp-border) 88%, transparent);
-    border-radius: var(--radius-lg) var(--radius-lg) 0 0;
-    background: color-mix(in srgb, var(--lp-side) 88%, transparent);
-    box-shadow: 0 -10px 30px var(--shadow), inset 0 1px 0 var(--highlight);
-    backdrop-filter: blur(18px) saturate(140%);
-    -webkit-backdrop-filter: blur(18px) saturate(140%);
-    overflow: visible;
+    max-width: 600px;
+    margin-inline: auto;
+    padding: 6px 4px calc(6px + env(safe-area-inset-bottom));
+    border-top: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 20px 20px 0 0;
+    background: rgba(10, 14, 26, 0.96);
+    box-shadow: 0 -10px 30px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
   }
 
-  .topbar .capsule-indicator {
-    display: none;
+  .theme-light .mobile-bottom-nav {
+    border-top: 1px solid rgba(114, 87, 25, 0.18);
+    background: rgba(242, 238, 230, 0.97);
+    box-shadow: 0 -10px 28px rgba(57, 45, 26, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.65);
   }
 
-  .topbar .capsule-nav .nav-link {
+  .mobile-bottom-nav-item {
     position: relative;
+    display: flex;
     flex-direction: column;
+    align-items: center;
     justify-content: center;
-    gap: 3px;
-    min-height: 48px;
-    padding: 4px 2px;
-    border-radius: var(--radius-md);
-    font-size: 10px;
+    gap: 4px;
+    min-width: 0;
+    min-height: 56px;
+    margin-inline: 4px;
+    padding: 6px 2px 9px;
+    border: 1px solid transparent;
+    border-radius: 14px;
+    background: transparent;
+    color: var(--lp-muted);
+    font: inherit;
+    font-size: 11px;
     font-weight: 600;
-    line-height: 1.1;
+    line-height: 1.15;
     text-align: center;
-    transition: transform 140ms ease, color 160ms ease;
+    text-decoration: none;
+    cursor: pointer;
+    transition: background-color 140ms ease, color 160ms ease, border-color 140ms ease, transform 140ms ease;
+    -webkit-tap-highlight-color: transparent;
   }
 
-  .topbar .capsule-nav .nav-link:active {
-    transform: scale(0.94);
+  .mobile-bottom-nav-item:hover {
+    color: var(--lp-text);
   }
 
-  .topbar .capsule-nav .nav-link.active {
+  .mobile-bottom-nav-item:active {
+    transform: scale(0.95);
+  }
+
+  .mobile-bottom-nav-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    flex: 0 0 24px;
+  }
+
+  .mobile-bottom-nav-icon svg {
+    width: 24px;
+    height: 24px;
+  }
+
+  .mobile-bottom-nav-label {
+    display: block;
+    max-width: 100%;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  .mobile-bottom-nav-item.active {
+    border-color: color-mix(in srgb, var(--accent) 42%, transparent);
+    background: var(--lp-selected);
     color: var(--lp-link);
-    text-shadow: 0 0 12px color-mix(in srgb, var(--accent) 45%, transparent);
+    font-weight: 700;
   }
 
-  .topbar .capsule-nav .nav-link.active::after {
+  .mobile-bottom-nav-item.active::after {
     content: "";
-    width: 16px;
+    position: absolute;
+    bottom: 3px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 18px;
     height: 3px;
     border-radius: var(--radius-pill);
     background: var(--accent);
     box-shadow: 0 0 8px color-mix(in srgb, var(--accent) 65%, transparent);
-  }
-
-  .mobile-more-icon {
-    display: inline-flex;
   }
 
   .mobile-more-backdrop {
@@ -2000,14 +2035,14 @@
 
   .page-content {
     min-height: calc(100vh - 60px);
-    padding: 16px 16px calc(96px + env(safe-area-inset-bottom));
+    padding: 16px 16px 24px;
   }
 
   .site-footer {
     flex-direction: column;
     justify-content: center;
     margin: 0 16px;
-    padding: 20px 0 calc(96px + env(safe-area-inset-bottom));
+    padding: 20px 0 calc(92px + env(safe-area-inset-bottom));
     text-align: center;
   }
 

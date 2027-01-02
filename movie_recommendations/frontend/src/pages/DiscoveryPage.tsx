@@ -246,6 +246,7 @@ export default function DiscoveryPage({ page }: { page: DiscoveryPageId }) {
   const [actorTotalMatching, setActorTotalMatching] = useState<number | null>(null)
   const [actorNearestSuggestion, setActorNearestSuggestion] = useState<string | null>(null)
   const [nextPageCursor, setNextPageCursor] = useState<number | null>(null)
+  const [retryKey, setRetryKey] = useState(0)
   const maxLimit = page === 'for-you' ? 60 : 100
   const fetchLimit = Math.min(limit + 1, maxLimit)
 
@@ -418,11 +419,13 @@ export default function DiscoveryPage({ page }: { page: DiscoveryPageId }) {
         setError('')
       })
       .catch((reason: unknown) => {
-        if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : 'Content could not be loaded.')
+        if (!controller.signal.aborted) {
+          setError(reason instanceof Error ? reason.message : "We couldn't load this right now.")
+        }
       })
       .finally(() => { if (!controller.signal.aborted) setLoading(false) })
     return () => controller.abort()
-  }, [batch, clearForYouStale, fetchLimit, filterKey, filterQueryParams, forYouStale, hiddenGemsOnly, industry, limit, maxLimit, minimumImdb, minimumLeep, nextPageCursor, page, recommendationLibrary, releaseYear, request, savedSignature, serverFiltersActive])
+  }, [batch, clearForYouStale, fetchLimit, filterKey, filterQueryParams, forYouStale, hiddenGemsOnly, industry, limit, maxLimit, minimumImdb, minimumLeep, nextPageCursor, page, recommendationLibrary, releaseYear, request, retryKey, savedSignature, serverFiltersActive])
 
   const sourceItems = useMemo<MovieItem[]>(
     () => page === 'liked-movies'
@@ -479,7 +482,7 @@ export default function DiscoveryPage({ page }: { page: DiscoveryPageId }) {
         const rawPreload = localStorage.getItem(`preload:actors:${industry}:${preferredIndustriesParam}`)
         if (rawPreload) {
           const parsed = JSON.parse(rawPreload) as { expiresAt: number; items: ActorItem[] }
-          if (parsed.expiresAt > Date.now() && Array.isArray(parsed.items)) {
+          if (Array.isArray(parsed.items) && parsed.items.length > 0) {
             setActors(parsed.items)
             setError('')
           }
@@ -503,16 +506,24 @@ export default function DiscoveryPage({ page }: { page: DiscoveryPageId }) {
               expiresAt: Date.now() + FILTER_CACHE_TTL_MS,
               items: nextActors,
             })
+            try {
+              localStorage.setItem(
+                `preload:actors:${industry}:${preferredIndustriesParam}`,
+                JSON.stringify({ expiresAt: Date.now() + FILTER_CACHE_TTL_MS, items: nextActors }),
+              )
+            } catch { /* Ignore */ }
           }
           setActors(nextActors)
           setError('')
         })
         .catch((reason: unknown) => {
-          if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : 'Actor search is unavailable.')
+          if (!controller.signal.aborted) {
+            setError(reason instanceof Error ? reason.message : "We couldn't load this right now.")
+          }
         })
     }, trimmed ? 250 : 0)
     return () => { window.clearTimeout(timer); controller.abort() }
-  }, [actor, industry, page, preferredIndustriesParam, query, request])
+  }, [actor, industry, page, preferredIndustriesParam, query, request, retryKey])
 
   useEffect(() => {
     if (page !== 'by-actor' || !actor) return
@@ -1185,7 +1196,14 @@ export default function DiscoveryPage({ page }: { page: DiscoveryPageId }) {
             <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search actors" aria-label="Search actors" />
           </div>
           <p className="muted-copy search-scope-note">Search covers all industries</p>
-          {error && <p className="error-message" role="alert">{error}</p>}
+          {error && (
+            <div className="error-message" role="alert">
+              <span>{error}</span>{' '}
+              <button type="button" className="secondary-button" onClick={() => { setError(''); setRetryKey((k) => k + 1) }}>
+                Try again
+              </button>
+            </div>
+          )}
           {actors.length ? (
             <div className="actor-grid">
               {actors.map((person) => (
@@ -1221,10 +1239,17 @@ export default function DiscoveryPage({ page }: { page: DiscoveryPageId }) {
         <p className="empty-state">Like a movie or mark it watched to personalize these popular picks.</p>
       )}
       {caption && <p className="muted-copy">{caption}</p>}
-      {error && (page !== 'by-actor' || Boolean(actor)) && <p className="error-message" role="alert">{error}</p>}
+      {error && (page !== 'by-actor' || Boolean(actor)) && (
+        <div className="error-message" role="alert">
+          <span>{error}</span>{' '}
+          <button type="button" className="secondary-button" onClick={() => { setError(''); setRetryKey((k) => k + 1) }}>
+            Try again
+          </button>
+        </div>
+      )}
       {loading && !items.length ? <PageSkeleton /> : (
         <>
-          {canShowMovieGrid && !error && (
+          {canShowMovieGrid && (!error || displayedItems.length > 0) && (
             <>
               <MovieGrid
                 items={displayedItems}

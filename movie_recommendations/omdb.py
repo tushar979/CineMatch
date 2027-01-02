@@ -4,6 +4,8 @@ import re
 import requests
 import streamlit as st
 
+from http_client import DEFAULT_TIMEOUT, request_with_retry
+
 URL = "https://www.omdbapi.com/"
 
 
@@ -25,19 +27,24 @@ def parse(data):
             "metascore": _number(data.get("Metascore"), int), "awards": None if awards in (None, "N/A") else awards}
 
 
-def _call(key, params, attempts=2, timeout=(10, 25)):
+def _call(key, params, attempts=2, timeout=DEFAULT_TIMEOUT):
     """One OMDb request. Returns the answer, None when the film is unknown, or raises RuntimeError without leaking the key."""
-    for attempt in range(attempts):  # a slow connection often works on the second try
-        try:
-            reply = requests.get(URL, params={"apikey": key, **dict(params)}, timeout=timeout)
-            reply.raise_for_status()
-            data = reply.json()
-            break
-        except (requests.RequestException, ValueError) as error:
-            if attempt < attempts - 1 and isinstance(error, (requests.Timeout, requests.ConnectionError)):
-                continue
-            # The address contains the key, so only the kind of error is reported.
-            raise RuntimeError(f"OMDb could not be reached ({type(error).__name__}). Close the movie and open it again to retry.") from None
+    effective_timeout = timeout if isinstance(timeout, tuple) else DEFAULT_TIMEOUT
+    try:
+        reply = request_with_retry(
+            "OMDb",
+            "GET",
+            URL,
+            endpoint="/",
+            params={"apikey": key, **dict(params)},
+            timeout=effective_timeout,
+            retries=max(0, (attempts or 1) - 1),
+        )
+        reply.raise_for_status()
+        data = reply.json()
+    except (requests.RequestException, ValueError) as error:
+        # The address contains the key, so only the kind of error is reported.
+        raise RuntimeError(f"OMDb could not be reached ({type(error).__name__}). Close the movie and open it again to retry.") from None
     if data.get("Response") == "False":
         if "limit" in str(data.get("Error", "")).lower():
             raise RuntimeError("OMDb's daily request limit has been reached. Try again tomorrow.")
